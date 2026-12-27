@@ -1930,7 +1930,11 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
 
     case EMC_TASK_PLAN_RESUME_TYPE:
 	emcTrajResume();
-	emcStatus->task.interpState = interpResumeState;
+	// only a pause is resumed: behind an abort there is no program to go
+	// back to, its next line would start from where the axes stand now
+	if (emcStatus->task.interpState == EMC_TASK_INTERP::PAUSED) {
+	    emcStatus->task.interpState = interpResumeState;
+	}
 	emcStatus->task.task_paused = 0;
 	emcStatus->motion.traj.single_stepping = 0;
 	stepping = 0;
