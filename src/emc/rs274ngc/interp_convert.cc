@@ -2224,6 +2224,8 @@ int Interp::convert_control_mode(
     double naivecam_tolerance_in, // tolerance for the naivecam
     double r_word,                // G64_R_PLANNER: R value (planner/aggressiveness)
     bool r_present,               // G64_R_PLANNER: true if R was given on the block
+    double e_word,                // angular blend tolerance, degrees
+    bool e_present,               // true if E was given on the block
     setup_pointer settings)       // pointer to machine settings
 {
     double tolerance, naivecam_tolerance;
@@ -2240,7 +2242,7 @@ int Interp::convert_control_mode(
       CHKS((tolerance_in < 0 && naivecam_tolerance_in < 0), (_("G64.1 needs P (corners with feed moves) or Q (corners between rapid moves): how far before a corner the rounding may begin")));
       CHKS((tolerance_in >= 0 && tolerance_in < 1e-9), (_("P word with G64.1 must be greater than 0")));    // a smaller one would come back as 0 (gen_settings)
       if (settings->control_mode != CANON_CONTINUOUS)    // behind G61 and G61.1: first as G64 without words
-	      CHP(convert_control_mode(G_64, -1.0, -1.0, 0.0, false, settings));
+	      CHP(convert_control_mode(G_64, -1.0, -1.0, 0.0, false, 0.0, false, settings));
       if (tolerance_in > 0) {
 	      settings->tolerance = -tolerance_in;     // below 0: a distance
 	      SET_MOTION_CONTROL_MODE(CANON_CONTINUOUS, settings->tolerance);
@@ -2257,6 +2259,9 @@ int Interp::convert_control_mode(
       }
       settings->control_mode = CANON_CONTINUOUS;
       settings->tolerance = tolerance;
+      /* E bounds the angular axes the way P bounds the linear ones;
+       * 0 leaves them unconstrained */
+      settings->angular_tolerance = e_present ? e_word : _setup.angular_tolerance_default;
       /* G64_R_PLANNER: optional R word carries planner INTENT plus cornering
        * aggressiveness (Fanuc G05.1-style level). The program never names a
        * planner implementation; "smooth" is resolved by task against
@@ -2277,7 +2282,8 @@ int Interp::convert_control_mode(
               peak_scale = (r_word > 1.0) ? 1.0 : ((r_word < 0.1) ? 0.1 : r_word);
           }
       }
-      SET_MOTION_CONTROL_MODE(CANON_CONTINUOUS, tolerance, planner_type, peak_scale);
+      SET_MOTION_CONTROL_MODE(CANON_CONTINUOUS, tolerance, planner_type, peak_scale,
+                              settings->angular_tolerance);
 
       if (naivecam_tolerance_in >= 0){
 	      naivecam_tolerance = naivecam_tolerance_in;
@@ -3030,6 +3036,7 @@ int Interp::convert_g(block_pointer block,       //!< pointer to a block of RS27
 	status = convert_control_mode(block->g_modes[GM_CONTROL_MODE],
 				      block->p_number, block->q_number,
 				      block->r_number, block->r_flag, /* G64_R_PLANNER */
+				      block->e_number, block->e_flag,
 				      settings);
 	CHP(status);
     }
@@ -3631,6 +3638,7 @@ int Interp::gen_settings(
 		break;
 	    case GM_FIELD_FLOAT_PATH_TOLERANCE:
 	    case GM_FIELD_FLOAT_NAIVE_CAM_TOLERANCE:
+	    case ACTIVE_SETTING_ANGULAR_TOLERANCE:
 		// G64 special case; see below
 		g64_changed = 1;
 		break;
@@ -3709,9 +3717,10 @@ int Interp::gen_settings(
     // contain different `G64 P* Q*` args; in these cases, only add a
     // single `G64` command
     if (int_saved[11] == G_64_1 && g64_changed) {
-	// the naive cam tolerance belongs to G64, the distance to G64.1: two lines, they are in one modal group
-	snprintf(buf,sizeof(buf)," G64 Q%f\n G64.1 P%.17f",
+	// the naive cam tolerance and E belong to G64, the distance to G64.1: two lines, they are in one modal group
+	snprintf(buf,sizeof(buf)," G64 Q%f E%f\n G64.1 P%.17f",
 		 float_saved[GM_FIELD_FLOAT_NAIVE_CAM_TOLERANCE],
+		 float_saved[ACTIVE_SETTING_ANGULAR_TOLERANCE],
 		 -float_saved[GM_FIELD_FLOAT_PATH_TOLERANCE]);
 	cmd += buf;
     }
@@ -3730,6 +3739,11 @@ int Interp::gen_settings(
 		float_saved[GM_FIELD_FLOAT_PATH_TOLERANCE],
 		float_saved[GM_FIELD_FLOAT_NAIVE_CAM_TOLERANCE]);
 	cmd += buf;
+	if (float_saved[GM_FIELD_FLOAT_PATH_TOLERANCE] >= 0) {
+	    snprintf(buf,sizeof(buf)," E%f",
+		     float_saved[ACTIVE_SETTING_ANGULAR_TOLERANCE]);
+	    cmd += buf;
+	}
     }
     return INTERP_OK;
 }

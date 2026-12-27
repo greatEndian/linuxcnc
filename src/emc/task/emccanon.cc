@@ -1660,6 +1660,8 @@ static void append_term_cond(int cond, double tolerance, int planner_type = -1, 
     auto msg = std::make_unique<EMC_TRAJ_SET_TERM_COND>();
     msg->cond = cond;
     msg->tolerance = TO_EXT_LEN(tolerance);
+    if (cond == EMC_TRAJ_TERM_COND_BLEND || cond == EMC_TRAJ_TERM_COND_DISTANCE)
+        msg->angular_tolerance = TO_EXT_ANG(canon.motionAngularTolerance);      /* G64 E */
     msg->planner_type = planner_type;
     msg->scurve_peak_scale = scurve_peak_scale;
     interp_list.append(std::move(msg));
@@ -1850,12 +1852,16 @@ void STRAIGHT_PROBE(int line_number,
 /* a G64 R word comes with the same message, so that it is applied at this exact
  * point of the program; below 0 it is not given and ignored by task */
 void SET_MOTION_CONTROL_MODE(CANON_MOTION_MODE mode, double tolerance,
-                             int planner_type, double scurve_peak_scale)
+                             int planner_type, double scurve_peak_scale,
+                             double angular_tolerance)
 {
     flush_segments();
 
     canon.motionMode = mode;
     canon.motionTolerance =  FROM_PROG_LEN(tolerance);
+    if (angular_tolerance >= 0.0) {
+        canon.motionAngularTolerance = FROM_PROG_ANG(angular_tolerance);
+    }
     append_path_mode(planner_type, scurve_peak_scale);
 }
 
