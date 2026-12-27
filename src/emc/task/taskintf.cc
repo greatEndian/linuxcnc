@@ -1514,6 +1514,14 @@ int emcTrajSetTermCond(int cond, double tolerance)
     return usrmotWriteEmcmotCommand(&emcmotCommand);
 }
 
+// Task has nothing more for motion for now; carries the motion id already set
+int emcTrajEndOfPath(void)
+{
+    emcmotCommand.command = EMCMOT_END_OF_PATH;
+
+    return usrmotWriteEmcmotCommand(&emcmotCommand);
+}
+
 int emcTrajLinearMove(const EmcPose& end, int type, double vel, double ini_maxvel, double acc, double ini_maxjerk,
                       double vlimit_scale, int indexer_jnum)
 {

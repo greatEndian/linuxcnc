@@ -503,18 +503,22 @@ static void process_inputs(void)
         //Otherwise, if direction and sign match, we're ok
         scale *= adaptive_feed_out;
     }
+    unsigned char hold_flags = 0;
     if ( enables & FH_ENABLED ) {
 	/* read feed hold HAL pin */
 	if ( hal_get_bool(emcmot_hal_data->feed_hold) ) {
 	    scale = 0;
+	    hold_flags |= 1;
 	}
     }
     /*non maskable (except during spinndle synch move) feed hold inhibit pin */
 	if ( enables & hal_get_bool(emcmot_hal_data->feed_inhibit) ) {
 	    scale = 0;
+	    hold_flags |= 2;
 	}
     /* save the resulting combined scale factor */
     emcmotStatus->net_feed_scale = scale;
+    emcmotStatus->feed_hold_flags = hold_flags;
 
     /* now do spindle scaling */
     for (spindle_num=0; spindle_num < emcmotConfig->numSpindles; spindle_num++){
@@ -1709,6 +1713,12 @@ static void get_pos_cmds(long period)
                             emcmotStatus->syncOverrunSpindle - 1,
                             emcmotStatus->syncOverrunError);
                 emcmotStatus->syncOverrunSpindle = 0;
+                SET_MOTION_ERROR_FLAG(1);
+            }
+            if (emcmotStatus->plannerFault) {
+                /* the planner has told the operator why it stopped */
+                tpAbort(&emcmotInternal->coord_tp);
+                emcmotStatus->plannerFault = 0;
                 SET_MOTION_ERROR_FLAG(1);
             }
 

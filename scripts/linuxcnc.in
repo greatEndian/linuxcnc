@@ -523,6 +523,7 @@ if [ -z "$TPMOD" ] ; then
     GetFromIniQuiet TPMOD   TRAJ
     TPMOD=${retval:-tpmod} #use default if not found
 fi
+export TPMOD # task looks which planner module is loaded
 # commandline -m option supersedes INI file setting
 if [ -z "$HOMEMOD" ] ; then
     GetFromIniQuiet HOMEMOD EMCMOT

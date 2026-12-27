@@ -576,6 +576,10 @@ int main(int argc, char* argv[]) {
                 log_print("SET_TERM_COND termCond=%d, tolerance=%.6g\n", c->termCond, c->tolerance);
                 break;
 
+            case EMCMOT_END_OF_PATH:
+                log_print("END_OF_PATH\n");
+                break;
+
             case EMCMOT_SET_NUM_JOINTS:
                 log_print("SET_NUM_JOINTS %d\n", c->joint);
                 num_joints = c->joint;

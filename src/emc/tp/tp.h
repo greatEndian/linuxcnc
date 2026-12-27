@@ -105,6 +105,22 @@ typedef struct emcmot_config_t emcmot_config_t;
 void tpMotData(emcmot_status_t *
               ,emcmot_config_t *
               );
+
+// Two functions a planner module may have; motion looks whether the module
+// that is loaded does (tp3mod has them, tpmod does not).
+//
+// The kinematics in force, the configured joint limits and the axis jerk
+// limits, for a planner that bounds the joints itself.
+void tpMotKinematics(int (*pinverse)(const EmcPose *, double *, const unsigned long *, unsigned long *)
+                    ,int (*pforward)(const double *, EmcPose *, const unsigned long *, unsigned long *)
+                    ,double (*pjoint_vel_limit)(int)
+                    ,double (*pjoint_acc_limit)(int)
+                    ,double (*pjoint_jerk_limit)(int)
+                    ,double (*paxis_jerk_limit)(int)
+                    );
+// Task has nothing more for motion for now: a planner that holds a move back
+// for the one behind it may finish it.
+int tpEndOfPath(TP_STRUCT * const tp);
 //---------------------------------------------------------------------
 
 #endif				/* TP_H */

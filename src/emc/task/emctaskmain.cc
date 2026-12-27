@@ -134,6 +134,39 @@ static int emcTaskIssueCommand(NMLmsg * cmd);
 // pending command to be sent out by emcTaskExecute()
 std::unique_ptr<NMLmsg> emcTaskCommand;
 
+// The planner tp3mod holds the last queued move until it knows the next one.
+// When Task waits for motion, or has nothing more to send, it says so
+// (EMCMOT_END_OF_PATH), and the planner finishes the path.  Only sent to
+// tp3mod (iniLoad); a failed send is one line in the log, the planner then
+// ends the move at its own deadline.
+static bool tp3_loaded = false;
+static bool path_ended = false;	// sent, and no move issued since
+
+static void path_end(void)
+{
+    if (0 != emcTrajEndOfPath()) {
+	log_error("emcTrajEndOfPath() failed\n");
+    }
+    path_ended = true;
+}
+
+// Task waits for motion before it issues the next command
+static void path_end_before_wait(EMC_TASK_EXEC st)
+{
+    if (tp3_loaded && (st == EMC_TASK_EXEC::WAITING_FOR_MOTION ||
+		       st == EMC_TASK_EXEC::WAITING_FOR_MOTION_AND_IO)) {
+	path_end();
+    }
+}
+
+// the program or the MDI line has nothing more, motion still runs
+static void path_end_at_drain(void)
+{
+    if (tp3_loaded && !path_ended && emcStatus->motion.traj.queue > 0) {
+	path_end();
+    }
+}
+
 // signal handling code to stop main loop
 volatile int done;
 static int emctask_shutdown(void);
@@ -695,6 +728,16 @@ static void mdi_execute_hook(void)
 	return;
     }
 
+    if (interp_list.len() == 0 &&
+	emcTaskCommand == NULL &&
+	emcStatus->task.execState ==  EMC_TASK_EXEC::DONE &&
+	emcStatus->task.interpState != EMC_TASK_INTERP::IDLE &&
+	emcStatus->io.status == RCS_STATUS::DONE &&
+	!mdi_execute_wait &&
+	!mdi_execute_next) {
+	path_end_at_drain();
+    }
+
     // determine when a MDI command actually finishes normally.
     if (interp_list.len() == 0 &&
 	emcTaskCommand == NULL &&
@@ -728,6 +771,12 @@ static void mdi_execute_hook(void)
 
 void readahead_waiting(void)
 {
+	if (interp_list.len() == 0 &&
+	    emcTaskCommand == NULL &&
+	    emcStatus->io.status == RCS_STATUS::DONE) {
+	    path_end_at_drain();
+	}
+
 	// now handle call logic
 	// check for subsystems done
 	if (interp_list.len() == 0 &&
@@ -1300,6 +1349,7 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
 	break;
 
     case EMC_TRAJ_LINEAR_MOVE_TYPE: {
+	path_ended = false;
 	emcTrajUpdateTag((reinterpret_cast<EMC_TRAJ_LINEAR_MOVE *>(cmd))->tag);
 	auto emcTrajLinearMoveMsg = reinterpret_cast<EMC_TRAJ_LINEAR_MOVE *>(cmd);
         retval = emcTrajLinearMove(emcTrajLinearMoveMsg->end,
@@ -1318,6 +1368,7 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
     }
 
     case EMC_TRAJ_CIRCULAR_MOVE_TYPE: {
+	path_ended = false;
 	emcTrajUpdateTag((reinterpret_cast<EMC_TRAJ_LINEAR_MOVE *>(cmd))->tag);
 	auto emcTrajCircularMoveMsg = reinterpret_cast<EMC_TRAJ_CIRCULAR_MOVE *>(cmd);
         retval = emcTrajCircularMove(emcTrajCircularMoveMsg->end,
@@ -1408,6 +1459,7 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
 	break;
 
     case EMC_TRAJ_PROBE_TYPE:
+	path_ended = false;
 	retval = emcTrajProbe(
 	    (reinterpret_cast<EMC_TRAJ_PROBE *>(cmd))->pos,
 	    (reinterpret_cast<EMC_TRAJ_PROBE *>(cmd))->type,
@@ -1440,6 +1492,7 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
 	break;
 
     case EMC_TRAJ_RIGID_TAP_TYPE:
+	path_ended = false;
 	emcTrajUpdateTag((reinterpret_cast<EMC_TRAJ_LINEAR_MOVE *>(cmd))->tag);
 	retval = emcTrajRigidTap((reinterpret_cast<EMC_TRAJ_RIGID_TAP *>(cmd))->pos,
 	        (reinterpret_cast<EMC_TRAJ_RIGID_TAP *>(cmd))->vel,
@@ -2138,6 +2191,7 @@ static int emcTaskExecute(void)
                             EMC_TASK_EXEC::WAITING_FOR_MOTION_QUEUE;
                     } else {
                         emcStatus->task.execState = commandWaits(emcTaskCommand.get()).before;
+                        path_end_before_wait(emcStatus->task.execState);
                     }
                 }
             } else {
@@ -2169,6 +2223,7 @@ static int emcTaskExecute(void)
         if (!emcStatus->motion.traj.queueFull) {
             if (NULL != emcTaskCommand) {
                 emcStatus->task.execState = commandWaits(emcTaskCommand.get()).before;
+                path_end_before_wait(emcStatus->task.execState);
                 emcTaskEager = 1;
             } else {
                 emcStatus->task.execState = EMC_TASK_EXEC::DONE;
@@ -2839,6 +2894,16 @@ static int iniLoad(const char *filename)
     // configurable template for iocontrol reason display
     if (auto inistring = inifile.findString("IO_ERROR", "TASK")) {
 	io_error = strdup(inistring->c_str());
+    }
+
+    // is tp3mod the planner module?  The start script exports the TPMOD it
+    // loads; without it the machine file says.  The first word counts, the
+    // rest are module parameters.
+    {
+        const char *env = getenv("TPMOD");
+        std::string mod = env && *env ? std::string(env) : inifile.findStringV("TPMOD", "TRAJ", "");
+        size_t b = mod.find_first_not_of(" \t");
+        tp3_loaded = b != std::string::npos && mod.substr(b, mod.find_first_of(" \t", b) - b) == "tp3mod";
     }
 
     return 0;

@@ -179,6 +179,7 @@ extern "C" {
 
 	EMCMOT_SELECT_KINS_TYPE,        /* select the switchkins type (G12.1) */
         EMCMOT_SET_SPINDLE_PARAMS, /* One command to set all spindle params */
+        EMCMOT_END_OF_PATH,     /* task has nothing more for motion for now */
 
     } cmd_code_t;
 
@@ -614,6 +615,8 @@ Suggestion: Split this in to an Error and a Status flag register..
 	unsigned char enables_queued;	/* flags for FS, SS, etc */
 		/* the above set is the enables in effect for the
 		   currently executing move */
+	unsigned char feed_hold_flags;	/* what set net_feed_scale to 0 this cycle:
+				   1 the feed-hold pin, 2 the feed-inhibit pin */
 	motion_state_t motion_state; /* operating state: FREE, COORD, etc. */
 	EMCMOT_MOTION_FLAG motionFlag;	/* see above for bit details */
 	EmcPose carte_pos_cmd;	/* commanded Cartesian position */
@@ -628,6 +631,9 @@ Suggestion: Split this in to an Error and a Status flag register..
                                plus one; 0 = none.  Set by the planner, raised
                                by the motion controller. */
     double syncOverrunError; /* by how much per second */
+    int plannerFault;   /* the planner stopped on a fault that only an abort
+                           recovers from, and has told the operator why.  Set
+                           by the planner, raised by the motion controller. */
     spindle_status_t spindle_status[EMCMOT_MAX_SPINDLES]; /* all spindle data */
 
 

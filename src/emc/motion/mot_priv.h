@@ -227,6 +227,11 @@ extern emcmot_hal_data_t *emcmot_hal_data;
    determined by the init code in motion.c */
 extern emcmot_joint_t joints[EMCMOT_MAX_JOINTS];
 
+/* the joint limits as task configured them, for the planner module */
+extern double joint_cfg_vel[EMCMOT_MAX_JOINTS];
+extern double joint_cfg_acc[EMCMOT_MAX_JOINTS];
+extern double joint_cfg_jerk[EMCMOT_MAX_JOINTS];
+
 /* Variable defs */
 extern KINEMATICS_FORWARD_FLAGS fflags;
 extern KINEMATICS_INVERSE_FLAGS iflags;

@@ -31,6 +31,8 @@
 
 // old modules export no kinematicsTypeFlags; keep it optional
 #pragma weak kinematicsTypeFlags
+// a planner module that plans with the joints asks for them; others do not
+#pragma weak tpMotKinematics
 
 /***********************************************************************
 *                    KERNEL MODULE PARAMETERS                          *
@@ -279,6 +281,17 @@ int count_names(char *names[], int max_length)
     return count;
 }
 
+/* the joint limits as task configured them: free mode lowers
+   joints[].acc_limit and jerk_limit to the trajectory's (control.c) and
+   leaves them there */
+double joint_cfg_vel[EMCMOT_MAX_JOINTS];
+double joint_cfg_acc[EMCMOT_MAX_JOINTS];
+double joint_cfg_jerk[EMCMOT_MAX_JOINTS];
+
+static double tp_joint_vel_limit(int n) { return joint_cfg_vel[n]; }
+static double tp_joint_acc_limit(int n) { return joint_cfg_acc[n]; }
+static double tp_joint_jerk_limit(int n) { return joint_cfg_jerk[n]; }
+
 static int module_intfc() {
     homeMotFunctions(emcmotSetRotaryUnlock
                     ,emcmotGetRotaryIsUnlocked
@@ -295,6 +308,15 @@ static int module_intfc() {
     tpMotData(emcmotStatus
              ,emcmotConfig
              );
+    if (tpMotKinematics) {
+        tpMotKinematics(kinematicsInverse
+                       ,kinematicsForward
+                       ,tp_joint_vel_limit
+                       ,tp_joint_acc_limit
+                       ,tp_joint_jerk_limit
+                       ,axis_get_jerk_limit
+                       );
+    }
     return 0;
 }
 
@@ -901,6 +923,8 @@ static int init_comm_buffers(void)
     emcmotStatus->vel = 0.0;
     emcmotStatus->syncOverrunSpindle = 0;
     emcmotStatus->syncOverrunError = 0.0;
+    emcmotStatus->plannerFault = 0;
+    emcmotStatus->feed_hold_flags = 0;
     emcmotConfig->limitVel = 0.0;
     emcmotStatus->acc = 0.0;
     emcmotStatus->feed_scale = 1.0;
@@ -947,6 +971,9 @@ static int init_comm_buffers(void)
 	joint->vel_limit = 1.0;
 	joint->acc_limit = 1.0;
     joint->jerk_limit = 1.0;
+	joint_cfg_vel[joint_num] = joint->vel_limit;
+	joint_cfg_acc[joint_num] = joint->acc_limit;
+	joint_cfg_jerk[joint_num] = joint->jerk_limit;
 	joint->min_ferror = 0.01;
 	joint->max_ferror = 1.0;
 	joint->backlash = 0.0;

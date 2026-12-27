@@ -66,6 +66,9 @@
 #include "../tp/tp_debug.h"
 #include "motion.h"
 #include "mot_priv.h"
+
+// only a planner module that holds a move back has this one
+#pragma weak tpEndOfPath
 #include "motion_struct.h"
 #include "homing.h"
 #include "axis.h"
@@ -1056,6 +1059,11 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
 	    tpSetTermCond(&emcmotInternal->coord_tp, emcmotCommand->termCond, emcmotCommand->tolerance);
 	    break;
 
+	case EMCMOT_END_OF_PATH:
+	    /* nothing more is queued for now: a planner may finish the move it holds */
+	    if (tpEndOfPath) { tpEndOfPath(&emcmotInternal->coord_tp); }
+	    break;
+
 	case EMCMOT_SET_SPINDLESYNC:
 		tpSetSpindleSync(&emcmotInternal->coord_tp, emcmotCommand->spindle, emcmotCommand->spindlesync, emcmotCommand->flags, emcmotCommand->angular_offset_degrees);
 		break;
@@ -1378,6 +1386,7 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
 		break;
 	    }
 	    joint->vel_limit = emcmotCommand->vel;
+	    joint_cfg_vel[joint_num] = emcmotCommand->vel;
 	    break;
 
 	case EMCMOT_SET_JOINT_ACC_LIMIT:
@@ -1390,6 +1399,7 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
 		break;
 	    }
 	    joint->acc_limit = emcmotCommand->acc;
+	    joint_cfg_acc[joint_num] = emcmotCommand->acc;
 	    break;
 
 	case EMCMOT_SET_JOINT_JERK_LIMIT:
@@ -1401,6 +1411,7 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
 		break;
 		}
 		joint->jerk_limit = emcmotCommand->jerk;
+		joint_cfg_jerk[joint_num] = emcmotCommand->jerk;
 		break;
 
 	case EMCMOT_SET_ACC:
