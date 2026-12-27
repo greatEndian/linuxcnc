@@ -336,6 +336,11 @@ extern void SET_NAIVECAM_TOLERANCE(double tolerance)
   PRINT("SET_NAIVECAM_TOLERANCE({:.4f})\n", tolerance);
 }
 
+void SET_RAPID_BLEND_DISTANCE(double distance)
+{
+  PRINT("SET_RAPID_BLEND_DISTANCE({:.4f})\n", distance);
+}
+
 void SELECT_PLANE(CANON_PLANE in_plane)
 {
   PRINT("SELECT_PLANE(CANON_PLANE_{})\n",

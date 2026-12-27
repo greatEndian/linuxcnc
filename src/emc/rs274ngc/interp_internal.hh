@@ -289,6 +289,7 @@ enum GCodes
     G_61 = 610,
     G_61_1 = 611,
     G_64 = 640,
+    G_64_1 = 641,
     G_70 = 700,
     G_71 = 710,
     G_71_1 = 711,
@@ -652,6 +653,8 @@ struct context_struct {
     int saved_g_codes[ACTIVE_G_CODES];  // array of active G-codes
     int saved_m_codes[ACTIVE_M_CODES];  // array of active M-codes
     double saved_settings[ACTIVE_SETTINGS];     // array of feed, speed, etc.
+    int saved_edge_feed;                // M54
+    double saved_blend_rapid;           // G64.1 Q
     int call_type; // enum call_types
     pycontext pystuff;
     // Python-related stuff
@@ -891,6 +894,8 @@ struct setup
 
   bool adaptive_feed;              // adaptive feed is enabled
   bool feed_hold;                  // feed hold is enabled
+  int edge_feed;                   // M54: on compensated arcs the feed is that of the cutting edge: 0 no, 1 yes, 2 only inside arcs
+  double blend_rapid;              // G64.1 Q: the rounding between rapid moves begins at most this far before the corner, 0 = as feed moves
   int loggingLevel;                  // 0 means logging is off
   int debugmask;                     // from INI EMC/DEBUG
   std::string program_prefix;              // program directory

@@ -190,6 +190,8 @@ setup::setup() :
     call_state(0),
     adaptive_feed(0),
     feed_hold(0),
+    edge_feed(0),
+    blend_rapid(0.0),
     loggingLevel(0),
     debugmask(0),
     program_prefix{},

@@ -79,6 +79,7 @@ struct PM_CARTESIAN;
 #define EMC_TRAJ_TERM_COND_STOP  0
 #define EMC_TRAJ_TERM_COND_EXACT 1
 #define EMC_TRAJ_TERM_COND_BLEND 2
+#define EMC_TRAJ_TERM_COND_DISTANCE 4   // tolerance = how far before the corner the rounding may begin (G64.1 P, Q); 3 is used inside the planners
 
 #define EMC_TRAJ_SET_MODE_TYPE                       ((NMLTYPE) 204)
 #define EMC_TRAJ_SET_MAX_VELOCITY_TYPE               ((NMLTYPE) 207)

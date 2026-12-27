@@ -117,7 +117,7 @@ int Interp::write_g_codes(block_pointer block,   //!< pointer to a block of RS27
   settings->active_g_codes[10] = (settings->retract_mode == RETRACT_MODE::OLD_Z) ? G_98 : G_99;
   // Three modes:  G_64, G_61, G_61_1 or CANON_CONTINUOUS/EXACT_PATH/EXACT_STOP
   settings->active_g_codes[11] =
-    (settings->control_mode == CANON_CONTINUOUS) ? G_64 :
+    (settings->control_mode == CANON_CONTINUOUS) ? (settings->tolerance < 0.0 ? G_64_1 : G_64) :
     (settings->control_mode == CANON_EXACT_PATH) ? G_61 : G_61_1;
   settings->active_g_codes[12] = settings->g68_active ? settings->g68_code : -1;
   settings->active_g_codes[13] = //I don't even know how to display the mode of an arbitrary number of spindles (andypugh 17/6/16)

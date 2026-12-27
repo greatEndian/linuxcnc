@@ -853,6 +853,7 @@ int Interp::init()
   char *iniFileName;
 
   INIT_CANON();
+  _setup.blend_rapid = 0.0;     // G64.1 Q, as canon has it now
 
   iniFileName = getenv("INI_FILE_NAME");
   _setup.length_units = GET_EXTERNAL_LENGTH_UNIT_TYPE();
@@ -2286,7 +2287,7 @@ int Interp::active_modes(int *g_codes,
     g_codes[9] = tag.flags[GM_FLAG_TOOL_OFFSETS_ON] ? G_43 : G_49;
     g_codes[10] = tag.flags[GM_FLAG_RETRACT_OLDZ] ? G_98 : G_99;
     g_codes[11] =
-        tag.flags[GM_FLAG_BLEND] ? G_64 :
+        tag.flags[GM_FLAG_BLEND] ? (tag.fields_float[GM_FIELD_FLOAT_PATH_TOLERANCE] < 0.0 ? G_64_1 : G_64) :
         tag.flags[GM_FLAG_EXACT_STOP] ? G_61_1 : G_61;
     // Empty status code, leave as default
     g_codes[12] = -1;
@@ -2781,6 +2782,8 @@ context_struct::context_struct()
     memset(saved_g_codes, 0, sizeof(saved_g_codes));
     memset(saved_m_codes, 0, sizeof(saved_m_codes));
     memset(saved_settings, 0, sizeof(saved_settings));
+    saved_edge_feed = 0;
+    saved_blend_rapid = 0.0;
 }
 
 void context_struct::clear()

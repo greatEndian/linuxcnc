@@ -1115,6 +1115,7 @@ void *GET_EXTERNAL_KINEMATICS(const KinematicsUserOps **ops, const char **why) {
     return ctx;
 }
 void SET_NAIVECAM_TOLERANCE(double /*tolerance*/) { }
+void SET_RAPID_BLEND_DISTANCE(double /*distance*/) { }
 
 #define RESULT_OK (result == INTERP_OK || result == INTERP_EXECUTE_FINISH)
 

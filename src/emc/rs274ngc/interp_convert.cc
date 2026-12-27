@@ -1434,6 +1434,25 @@ int Interp::convert_arc_comp2(int move,  //!< either G_2 (cw arc) or G_3 (ccw ar
     new_end_x = end_x + tool_radius * cos(gamma);
     new_end_y = end_y + tool_radius * sin(gamma);
 
+    // M54: the feed of the tool center with which the cutting edge has the programmed feed on the contour: the ratio of
+    // their ways (of the radii, when the arc is flat). The arc around an outer corner, below, keeps the programmed feed.
+    double ratio = 1.0;
+    if (settings->edge_feed && settings->feed_mode != FEED_MODE::INVERSE_TIME) {
+        const double sweep = find_turn(opx, opy, centerx, centery, turn, end_x, end_y), dz = end_z - opz;
+        const double center_radius = TOOL_INSIDE_ARC(side, turn) ? arc_radius - tool_radius : arc_radius + tool_radius;
+        const double edge = hypot(arc_radius * sweep, dz);
+        if (edge > 0.0) ratio = hypot(center_radius * sweep, dz) / edge;
+        if (settings->edge_feed == 2 && ratio > 1.0) ratio = 1.0;
+    }
+    auto programmed_arc = [&]() {
+        if (ratio != 1.0) enqueue_SET_FEED_RATE(settings->feed_rate * ratio);
+        enqueue_ARC_FEED(settings, block->line_number,
+                         find_turn(opx, opy, centerx, centery, turn, end_x, end_y),
+                         new_end_x, new_end_y, centerx, centery, turn, end_z,
+                         AA_end, BB_end, CC_end, u, v, w);
+        if (ratio != 1.0) enqueue_SET_FEED_RATE(settings->feed_rate);
+    };
+
     if (beta < -small ||
         beta > M_PIl + small ||
         // special detection for convex corner on tangent arc->arc (like atop the middle of "m" shape)
@@ -1514,10 +1533,7 @@ int Interp::convert_arc_comp2(int move,  //!< either G_2 (cw arc) or G_3 (ccw ar
 
             CHP(move_endpoint_and_flush(settings, midx, midy));
         }
-        enqueue_ARC_FEED(settings, block->line_number,
-                         find_turn(opx, opy, centerx, centery, turn, end_x, end_y),
-                         new_end_x, new_end_y, centerx, centery, turn, end_z,
-                         AA_end, BB_end, CC_end, u, v, w);
+        programmed_arc();
     } else if (beta > small) {           /* convex, two arcs needed */
         midx = opx + tool_radius * cos(delta);
         midy = opy + tool_radius * sin(delta);
@@ -1529,17 +1545,11 @@ int Interp::convert_arc_comp2(int move,  //!< either G_2 (cw arc) or G_3 (ccw ar
                          AA_end, BB_end, CC_end, u, v, w);
         dequeue_canons(settings);
         set_endpoint(midx, midy);
-        enqueue_ARC_FEED(settings, block->line_number,
-                         find_turn(opx, opy, centerx, centery, turn, end_x, end_y),
-                         new_end_x, new_end_y, centerx, centery, turn, end_z,
-                         AA_end, BB_end, CC_end, u, v, w);
+        programmed_arc();
     } else {                      /* convex, one arc needed */
         dequeue_canons(settings);
         set_endpoint(cx, cy);
-        enqueue_ARC_FEED(settings, block->line_number,
-                         find_turn(opx, opy, centerx, centery, turn, end_x, end_y),
-                         new_end_x, new_end_y, centerx, centery, turn, end_z,
-                         AA_end, BB_end, CC_end, u, v, w);
+        programmed_arc();
     }
 
     comp_set_programmed(settings, end_x, end_y, end_z);
@@ -2199,8 +2209,17 @@ already in force.
 
 */
 
+/* the distance of G64.1 Q is kept in mm: a program may go from G20 to G21 in between */
+static void set_blend_rapid(setup_pointer settings, double mm)
+{
+    if (mm != settings->blend_rapid) {
+        settings->blend_rapid = mm;
+        SET_RAPID_BLEND_DISTANCE(settings->length_units == CANON_UNITS_INCHES ? mm / 25.4 : mm);
+    }
+}
+
 int Interp::convert_control_mode(
-    int g_code,                   // g_code being executed (G_61, G61_1, G_64)
+    int g_code,                   // g_code being executed (G_61, G61_1, G_64, G_64_1)
     double tolerance_in,          // tolerance for the path following in G64
     double naivecam_tolerance_in, // tolerance for the naivecam
     double r_word,                // G64_R_PLANNER: R value (planner/aggressiveness)
@@ -2216,12 +2235,25 @@ int Interp::convert_control_mode(
   } else if (g_code == G_61_1) {
     SET_MOTION_CONTROL_MODE(CANON_EXACT_STOP, 0);
     settings->control_mode = CANON_EXACT_STOP;
+  } else if (g_code == G_64_1) {
+      // a corner is rounded from at most this far before it on: P for feed moves, Q between rapid moves. A word that is left out stays as it was
+      CHKS((tolerance_in < 0 && naivecam_tolerance_in < 0), (_("G64.1 needs P (corners with feed moves) or Q (corners between rapid moves): how far before a corner the rounding may begin")));
+      CHKS((tolerance_in >= 0 && tolerance_in < 1e-9), (_("P word with G64.1 must be greater than 0")));    // a smaller one would come back as 0 (gen_settings)
+      if (settings->control_mode != CANON_CONTINUOUS)    // behind G61 and G61.1: first as G64 without words
+	      CHP(convert_control_mode(G_64, -1.0, -1.0, 0.0, false, settings));
+      if (tolerance_in > 0) {
+	      settings->tolerance = -tolerance_in;     // below 0: a distance
+	      SET_MOTION_CONTROL_MODE(CANON_CONTINUOUS, settings->tolerance);
+      }                                                // only Q: canon keeps its tolerance and is told nothing (the unit may have changed)
+      if (naivecam_tolerance_in >= 0)
+	      set_blend_rapid(settings, settings->length_units == CANON_UNITS_INCHES ? naivecam_tolerance_in * 25.4 : naivecam_tolerance_in);
   } else if (g_code == G_64) {
+      set_blend_rapid(settings, 0.0);
       if (tolerance_in >= 0){
 	      tolerance = tolerance_in;
       }
       else{
-	      tolerance = _setup.tolerance_default;
+	      tolerance = _setup.tolerance_default > 0.0 ? _setup.tolerance_default : 0.0;     // below 0 is a distance (G64.1)
       }
       settings->control_mode = CANON_CONTINUOUS;
       settings->tolerance = tolerance;
@@ -3655,7 +3687,7 @@ int Interp::gen_settings(
 	    case 11: // - control mode
 		// Special case, since G64 requires P and Q flags
 		// FIXME what about when P or Q changes, even though still G64?
-		if (val == G_64)
+		if (val == G_64 || val == G_64_1)
 		    // G64 special case; see below
 		    g64_changed = 1;
 		else if (val == G_61) {
@@ -3676,6 +3708,13 @@ int Interp::gen_settings(
     // current int settings is `G61` or if current float settings
     // contain different `G64 P* Q*` args; in these cases, only add a
     // single `G64` command
+    if (int_saved[11] == G_64_1 && g64_changed) {
+	// the naive cam tolerance belongs to G64, the distance to G64.1: two lines, they are in one modal group
+	snprintf(buf,sizeof(buf)," G64 Q%f\n G64.1 P%.17f",
+		 float_saved[GM_FIELD_FLOAT_NAIVE_CAM_TOLERANCE],
+		 -float_saved[GM_FIELD_FLOAT_PATH_TOLERANCE]);
+	cmd += buf;
+    }
     if ((int_saved[11] == G_64) && g64_changed) {
 	if (float_saved[GM_FIELD_FLOAT_PATH_TOLERANCE] < 0)
 	    // No P, Q args
@@ -3813,6 +3852,8 @@ int Interp::save_settings(setup_pointer settings)
       active_g_codes((int *)settings->sub_context[settings->call_level].saved_g_codes);
       active_m_codes((int *)settings->sub_context[settings->call_level].saved_m_codes);
       active_settings((double *)settings->sub_context[settings->call_level].saved_settings);
+      settings->sub_context[settings->call_level].saved_edge_feed = settings->edge_feed;
+      settings->sub_context[settings->call_level].saved_blend_rapid = settings->blend_rapid;
 
       // TBD: any other state deemed important to save/restore should be added here
       // context_struct might need to be extended too.
@@ -3891,6 +3932,8 @@ int Interp::restore_settings(setup_pointer settings,
     // TBD: any state deemed important to restore should be restored here
     // NB: some state changes might generate canon commands so do that here
     // if needed
+    settings->edge_feed = settings->sub_context[from_level].saved_edge_feed;
+    set_blend_rapid(settings, settings->sub_context[from_level].saved_blend_rapid);
 
     return INTERP_OK;
 }
@@ -4414,6 +4457,14 @@ if ((block->m_modes[9] == 53)  && ONCE_M(9)){
 	DISABLE_FEED_HOLD();
 	settings->feed_hold = false;
     }
+  }
+
+if ((block->m_modes[9] == 54)  && ONCE_M(9)){
+    const int p = block->p_flag ? round_to_int(block->p_number) : 1;
+    CHKS((settings->cutter_comp_side != CUTTER_COMP::OFF),
+         (_("Cannot change the point the feed belongs to (M54) with cutter radius compensation on")));
+    CHKS((p < 0 || p > 2 || (block->p_flag && fabs(p - block->p_number) > 0.001)), (_("P word with M54 must be 0, 1 or 2")));
+    settings->edge_feed = p;
   }
 
 if (is_user_defined_m_code(block, settings, 10) && ONCE_M(10)) {

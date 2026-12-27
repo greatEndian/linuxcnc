@@ -210,7 +210,8 @@ typedef struct CanonConfig_t {
    deviation during CANON_CONTINUOUS.
    If this param is 0, then it will behave as emc always did, allowing
    almost any deviation trying to keep speed up. */
-   double motionTolerance;
+   double motionTolerance;              // below 0: a distance instead, the rounding begins at most this far before the corner (G64.1 P)
+   double rapidBlendDistance;           // the same for the corners of rapid moves (G64.1 Q), 0 = as feed moves
    double naivecamTolerance;
    int feed_mode;
    int spindle_num; //current spindle for spindle-synch motion
@@ -453,6 +454,8 @@ extern void SET_MOTION_CONTROL_MODE(CANON_MOTION_MODE mode, double tolerance,
 
 extern void SET_NAIVECAM_TOLERANCE(double tolerance);
 
+extern void SET_RAPID_BLEND_DISTANCE(double distance);
+
 /*
 
 This sets the motion control mode to one of: CANON_EXACT_STOP,
@@ -460,6 +463,9 @@ CANON_EXACT_PATH, or CANON_CONTINUOUS.
 
 For CANON_CONTINUOUS another parameter defines the maximum path deviation. 
 If tolerance=0 then any path deviation may occur, speed is maximized.
+If tolerance<0 it is a distance: the rounding of a corner begins at most
+-tolerance before it. SET_RAPID_BLEND_DISTANCE gives such a distance for
+the corners between rapid moves (0 = as for feed moves).
 
 */
 

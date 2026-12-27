@@ -1654,6 +1654,29 @@ void generate_move(double vel,double x, double y, double z,
 }
 
 
+/* planner_type and scurve_peak_scale: from a G64 R word, below 0 unchanged */
+static void append_term_cond(int cond, double tolerance, int planner_type = -1, double scurve_peak_scale = -1.0)
+{
+    auto msg = std::make_unique<EMC_TRAJ_SET_TERM_COND>();
+    msg->cond = cond;
+    msg->tolerance = TO_EXT_LEN(tolerance);
+    msg->planner_type = planner_type;
+    msg->scurve_peak_scale = scurve_peak_scale;
+    interp_list.append(std::move(msg));
+}
+
+/* what G61, G61.1, G64 or G64.1 said, for the moves that follow */
+static void append_path_mode(int planner_type = -1, double scurve_peak_scale = -1.0)
+{
+    if (canon.motionMode == CANON_CONTINUOUS && canon.motionTolerance < 0.0) {  /* G64.1 P */
+        append_term_cond(EMC_TRAJ_TERM_COND_DISTANCE, -canon.motionTolerance, planner_type, scurve_peak_scale);
+    } else if (canon.motionMode == CANON_CONTINUOUS) {
+        append_term_cond(EMC_TRAJ_TERM_COND_BLEND, canon.motionTolerance, planner_type, scurve_peak_scale);
+    } else {
+        append_term_cond(canon.motionMode == CANON_EXACT_PATH ? EMC_TRAJ_TERM_COND_EXACT : EMC_TRAJ_TERM_COND_STOP, 0.0, planner_type, scurve_peak_scale);
+    }
+}
+
 void STRAIGHT_TRAVERSE(int line_number,
                        double x, double y, double z,
 		               double a, double b, double c,
@@ -1692,10 +1715,17 @@ void STRAIGHT_TRAVERSE(int line_number,
     if(canon.feed_mode)
 	STOP_SPEED_FEED_SYNCH();
 
+    const bool own_blend = canon.rapidBlendDistance > 0.0 && canon.motionMode == CANON_CONTINUOUS;      /* G64.1 Q */
+    if (own_blend)
+        append_term_cond(EMC_TRAJ_TERM_COND_DISTANCE, canon.rapidBlendDistance);
+
     if(vel && acc)  {
         interp_list.set_line_number(line_number);
         tag_and_send(std::move(linearMoveMsg), _tag);
     }
+
+    if (own_blend)
+        append_path_mode();             /* back to what holds for feed moves */
 
     if(old_feed_mode)
 	START_SPEED_FEED_SYNCH(canon.spindle_num, canon.linearFeedRate, 1);
@@ -1817,38 +1847,21 @@ void STRAIGHT_PROBE(int line_number,
 
 /* Machining Attributes */
 
+/* a G64 R word comes with the same message, so that it is applied at this exact
+ * point of the program; below 0 it is not given and ignored by task */
 void SET_MOTION_CONTROL_MODE(CANON_MOTION_MODE mode, double tolerance,
                              int planner_type, double scurve_peak_scale)
 {
-    auto setTermCondMsg = std::make_unique<EMC_TRAJ_SET_TERM_COND>();
-
     flush_segments();
 
     canon.motionMode = mode;
     canon.motionTolerance =  FROM_PROG_LEN(tolerance);
+    append_path_mode(planner_type, scurve_peak_scale);
+}
 
-    /* G64_R_PLANNER: carry the optional planner mode (from a G64 R word) on the
-     * same queued message so it is applied at this exact point in program order.
-     * Sentinels (<0) mean "unchanged" and are ignored by task. */
-    setTermCondMsg->planner_type = planner_type;
-    setTermCondMsg->scurve_peak_scale = scurve_peak_scale;
-
-    switch (mode) {
-    case CANON_CONTINUOUS:
-        setTermCondMsg->cond = EMC_TRAJ_TERM_COND_BLEND;
-        setTermCondMsg->tolerance = TO_EXT_LEN(canon.motionTolerance);
-        break;
-    case CANON_EXACT_PATH:
-        setTermCondMsg->cond = EMC_TRAJ_TERM_COND_EXACT;
-        break;
-
-    case CANON_EXACT_STOP:
-    default:
-        setTermCondMsg->cond = EMC_TRAJ_TERM_COND_STOP;
-        break;
-    }
-
-    interp_list.append(std::move(setTermCondMsg));
+void SET_RAPID_BLEND_DISTANCE(double distance)
+{
+    canon.rapidBlendDistance = FROM_PROG_LEN(distance);
 }
 
 void SET_NAIVECAM_TOLERANCE(double tolerance)
@@ -3987,6 +4000,7 @@ void INIT_CANON()
     SELECT_PLANE(CANON_PLANE::XY);
     canonUpdateEndPoint(0, 0, 0, 0, 0, 0, 0, 0, 0);
     SET_NAIVECAM_TOLERANCE(0);
+    SET_RAPID_BLEND_DISTANCE(0);
     for (int s = 0; s < EMCMOT_MAX_SPINDLES; s++) {
         canon.spindle[s].speed = 0.0;
         canon.spindle[s].synched = 0;
