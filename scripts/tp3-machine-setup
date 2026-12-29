@@ -9,6 +9,7 @@ umask 022
 usage() { cat <<'EOF'
 usage: tp3-machine-setup [--plan [DIR]] [--build] [--one-thread] [--cores LIST] [--user NAME]
        tp3-machine-setup --apply DIR | --undo          (root; asks for the word yes)
+       tp3-machine-setup --offer                       (plan, then --apply with your password)
   --plan DIR     the default: read the machine, write a plan into DIR (./tp3-setup-plan)
   --build        also the packages for building LinuxCNC
   --one-thread   switch off the other thread of the realtime core at start-up
@@ -43,6 +44,7 @@ while [ $# -gt 0 ]; do
         --plan) MODE=plan; if [ $# -ge 2 ] && [[ $2 != --* ]]; then DIR=$2; shift; fi ;;
         --apply) need "$@"; MODE=apply DIR=$2; shift ;;
         --undo) MODE=undo ;;      --root) need "$@"; R=$2; shift ;;
+        --offer) MODE=offer ;;
         --build) BUILD=1 OPTS=1 ;; --one-thread) ONE=1 OPTS=1 ;;
         --cores) need "$@"; CORES=$2 OPTS=1; shift ;;
         --user) need "$@"; USERARG=$2 OPTS=1; shift ;;
@@ -51,7 +53,7 @@ while [ $# -gt 0 ]; do
     esac
     shift
 done
-if [ "$MODE" != plan ]; then
+if [ "$MODE" != plan ] && [ "$MODE" != offer ]; then
     [ -n "${TP3_SETUP_TEST+x}" ] && [ -z "$R" ] &&
         die "TP3_SETUP_TEST is set: --$MODE runs only with --root on a made-up machine; nothing done"
     [ -n "$R" ] || [ "$(id -u)" = 0 ] || die "--$MODE is for root only; nothing done"
@@ -608,6 +610,7 @@ apply() {
     mapfile -t cmds < "$N/commands.txt"
     [ ${#files[@]} -gt 0 ] || [ ${#cmds[@]} -gt 0 ] || { echo 'no step of this plan can be done by this script'; return 0; }
     say_yes 'Type yes to apply this plan: '
+    [ -n "$R" ] || ! running || die "LinuxCNC is running. Please close it first: nothing done"
     # the record for --undo is complete before anything on the machine changes
     local B man=$WORK/manifest unit=0 grub=0 made=' '
     B=$R/var/backups/tp3-setup-$(date +%Y%m%d-%H%M%S.%N)
@@ -675,7 +678,25 @@ undo() {
     echo 'undone. Restart to make the old boot line and settings run again.'
     echo 'Installed packages stay. If a realtime kernel is among them, it still starts first: choose the other one in the boot menu, or remove the package.'
 }
+# What the window of tp3log opens: nothing here changes anything, that is done by --apply with its own question.
+running() { pgrep -x "linuxcncsvr|milltask|rtapi_app.*" > /dev/null; }
+offer() {
+    local d=$HOME/tp3-setup-plan-$(date +%Y%m%d-%H%M%S) _ rc=0
+    [ "$(id -u)" != 0 ] || die "please as your ordinary user: this user gets the rights; nothing done"
+    [ -z "$R" ] || die "--offer is for the real machine only; nothing done"
+    [ -t 0 ] || die "no terminal: nothing done"
+    while running; do
+        printf 'Please close LinuxCNC first, then press Enter. '; IFS= read -r _ || return 1
+    done
+    bash "$0" --plan "$d" || rc=$?
+    if [ $rc = 0 ] && ! grep -qx 'nothing to do' "$d/plan.txt"; then
+        printf '\nNothing has been changed so far. Next: your password, the plan once more, and the question.\nOnly the word yes changes something.\n\n'
+        sudo bash "$0" --apply "$d" && printf '\nPlease restart the PC now. To take it back later: sudo bash "%s" --undo\n' "$0"
+    fi
+    printf '\nPress Enter to close. '; IFS= read -r _
+}
 case $MODE in
+    offer) offer ;;
     plan) DIR=${DIR:-./tp3-setup-plan}; rc=0; make_plan "$DIR" || rc=$?; cat "$DIR/plan.txt"; exit $rc ;;
     apply) apply ;;
     undo) undo ;;

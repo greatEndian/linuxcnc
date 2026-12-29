@@ -13,12 +13,21 @@
 # 4. The pin tp3.machine-ok, for the E-stop chain of a machine
 #    (tp3-machine.hal): planner and checker run, broken rules stop the program,
 #    and this PC lacks nothing. In a chain, the reason is told when it is false.
+#    It keeps a machine from being switched on and never falls in motion.
+# 5. Real drives: with the pins of a driver for hardware there, that pin goes
+#    onto LinuxCNC's input motion.enable by itself when the E-stop is released
+#    (F1): the machine stays off as long as this PC lacks something. Was F2
+#    faster than this look, it goes off again, but only while the axes stand.
+#    A window says what is missing, and offers the script that prepares the PC.
+#    [TP3]LOCK = 0: no lock.
 
 import atexit
 import hashlib
 import os
 import re
+import shutil
 import signal
+import subprocess
 import sys
 import time
 
@@ -27,6 +36,7 @@ import linuxcnc
 
 NAMES = ("tp3planner", "tp3chk")
 SESSION = "session.txt"
+GONE = "tp3: %s has ended. Please close LinuxCNC and start it again"
 COUNTS = ("faults", "cycles-over-limit", "cycle-longest-ns", "aborts", "cycle-limit-ns")     # pins of tp3mod; the last value stays when LinuxCNC is gone
 SETUPS = {1: "a broken rule stops the program", 2: "a broken rule or a realtime cycle over its limit stops the program", 3: "development: broken rules are only reported"}
 FAULTS = {1: "a piece of the path was refused", 2: "the planner stopped", 3: "no checked continuation of the motion", 4: "a value on the path is not a number", 5: "a position is not a number",
@@ -40,6 +50,11 @@ DETAIL = re.compile(r"^(#|\s|tp3\w*\.c:\d+ |[A-Z][A-Z0-9]*_[A-Z0-9_]+|tp3\w*: ([
 FIGURES = re.compile(r"^tp3\w*: (job \d+: limits axis by axis|limits axis by axis|mode [A-Z]|\[TP3\]AXIS_LIMITS \d:)")
 REFUSAL = re.compile(r'^tp3chk: why rec \d+ .* at (\S+) part "(.*?)" L \S+ \(([^)]*)\) R \S+ \(([^)]*)\)')
 WORDS = (("c->J", "jerk along the path"), ("c->A", "acceleration along the path"), ("c->V", "speed along the path"), ("x4_vmax", "speed against the feed slider"))
+
+# pins of the drivers for real hardware: EtherCAT, Mesa, the parallel port and the other ones of LinuxCNC
+CARDS = re.compile(r"(lcec|hm2_\w+|parport|ppmc|gm|opto_ac5|hal_gpio|hal_pi_gpio|bb_gpio)\.")
+# what the script tp3-machine-setup can put right
+CURABLE = ("no realtime kernel", "no isolated", "only one isolated", "no realtime priority", "memory not locked")
 
 ini = linuxcnc.ini(os.environ["INI_FILE_NAME"])
 end = False
@@ -139,7 +154,55 @@ def bars(c, p):
             alone.add(read("/sys/devices/system/cpu/cpu%d/topology/thread_siblings_list" % cpu) or str(cpu))
     if len(alone) == 1:
         r.append("only one isolated core: the servo cycle needs one for itself, the planner another one")
+    cores = len(set(filter(None, (read("/sys/devices/system/cpu/%s/topology/thread_siblings_list" % n) for n in os.listdir("/sys/devices/system/cpu")))))
+    if cores < 4:
+        r.append("%d processor cores: with real drives tp3 needs 4" % cores)
     return r
+
+
+def card():
+    """the driver for real hardware that is loaded, by its pins, or nothing"""
+    return next((m.group(1) for m in (CARDS.match(p["NAME"]) for p in hal.get_info_pins()) if m), "")
+
+
+def lock():
+    """machine-ok onto LinuxCNC's own input motion.enable: while it is false the machine cannot be switched on. False: the machine file uses that input itself"""
+    chain = next((s["NAME"] for s in hal.get_info_signals() if s["DRIVER"] == "tp3.machine-ok"), None)
+    if not chain:
+        hal.new_sig("tp3-lock", hal.Type.BOOL)
+    if hal.connect("motion.enable", chain or "tp3-lock"):       # true is an error: it is linked already
+        return False
+    return bool(chain) or not hal.connect("tp3.machine-ok", "tp3-lock")
+
+
+def offer(barred, driver):
+    """a window of its own beside LinuxCNC's: what is missing, and the script that prepares the PC"""
+    import tkinter
+    script, terminal = shutil.which("tp3-machine-setup"), shutil.which("x-terminal-emulator")
+    text = "%sThis PC is not ready for real drives with tp3, so the machine must stay off. Missing:\n\n%s\n\n" % (
+        "A driver for real drives is loaded (%s). " % driver if driver else "", "\n".join("  - " + b for b in barred))
+    few = any("processor cores" in b for b in barred)
+    if few:
+        text += "No setting can replace processor cores. LinuxCNC's own planner can drive this machine: take the lines of tp3 out of the INI file."
+    else:
+        text += "The script tp3-machine-setup can prepare it. It shows its plan first, changes something only after you have typed yes, and can take it back. Then the PC has to be restarted."
+    text += "\n\nA simulation, without the driver, runs as before. The card is there for something else than drives: [TP3]LOCK = 0 in the INI file takes this lock away."
+    w = tkinter.Tk()
+    w.title("tp3: this PC is not ready for real drives")
+    tkinter.Label(w, text=text, justify="left", wraplength=580, padx=20, pady=14).pack()
+    row = tkinter.Frame(w, pady=10)
+    row.pack()
+
+    def go():
+        subprocess.Popen([terminal, "-e", "bash", script, "--offer"], start_new_session=True)
+        w.destroy()
+    if script and terminal and not few:
+        tkinter.Button(row, text="Prepare this PC ...", command=go).pack(side="left", padx=8)
+    tkinter.Button(row, text="Close", command=w.destroy).pack(side="left", padx=8)
+    try:
+        w.mainloop()
+    except KeyboardInterrupt:           # LinuxCNC is being closed
+        pass
 
 
 def tell(text):
@@ -203,6 +266,7 @@ class Program:
         self.over, self.stopped, self.off = 0.0, False, False
         self.last = dict(first)         # kept, for LinuxCNC may be gone when the log is closed
         self.seen = (s.feedrate, s.rapidrate, s.paused)
+        self.slide, self.was, self.slid = None, s.feedrate, 0.0     # the feed slider: a value that waits for its line; the one of the last line, and when that was
         # Which program is it? At rest LinuxCNC names the opened one, while a move runs the file of that move, which can be a subprogram's. A script can open and
         # start a program between two looks: then the name is here still the one before, and ends() finds the right one. LinuxCNC counts its commands: when only the
         # start itself came since the last look at rest, nothing else can have been opened
@@ -218,7 +282,7 @@ class Program:
                 ini.find("EMCMOT", "SERVO_PERIOD") or "-", ini.find("TASK", "CYCLE_TIME") or "-"),
             "setup        %d (%s)" % (setup, SETUPS[setup]),
             "processors   %s" % where,
-            "this PC      %s" % ("lacks for a machine: " + ", ".join(lacks) if lacks else "has what a machine needs of it"),
+            "this PC      %s" % ("was not looked at yet" if lacks is None else "lacks for a machine: " + ", ".join(lacks) if lacks else "has what a machine needs of it"),
             "sliders      feed %.0f %%, rapid %.0f %%" % (100 * s.feedrate, 100 * s.rapidrate),
             "", ""]))
 
@@ -272,7 +336,10 @@ class Program:
             self.least = reserve
         now = (s.feedrate, s.rapidrate, s.paused)
         if now[0] != self.seen[0]:
-            self.event("feed %.0f %%" % (100 * now[0]), "feed")
+            self.slide = now[0]
+        if self.slide is not None and (self.slide == 0 or self.was == 0 or time.time() - self.slid >= 0.5):     # dragged: a line every half second; 0 and the first value behind it always
+            self.event("feed %.0f %%" % (100 * self.slide))
+            self.slide, self.was, self.slid = None, self.slide, time.time()
         if now[1] != self.seen[1]:
             self.event("rapid %.0f %%" % (100 * now[1]), "rapid")
         if now[2] != self.seen[2]:
@@ -324,6 +391,8 @@ class Program:
                 text = f.read()
             self.begin(self.right, text)
             os.remove(old)
+        if self.slide is not None:
+            self.event("feed %.0f %%" % (100 * self.slide))
         line, top = self.moved.get(self.name, (0, 0, 0))[:2]
         faults, over = [self.last[p] - self.first[p] for p in ("faults", "cycles-over-limit")]
         longest = self.last["cycle-longest-ns"]
@@ -380,9 +449,22 @@ def main():
     c["setup"], c["reserve-ms"] = 1, -1.0
     c.ready()
 
+    def allow(ok):
+        """machine-ok: down only while the machine is off. In motion it would take the stop on the path away from the drives, at rest one wrong look would be enough"""
+        if ok or not value("motion.motion-enabled", 1):
+            c["machine-ok"] = ok
+
+    def stands():
+        """the machine is off, or nothing moves in it and no program runs: only then the lock may take it off. On and speed are realtime's own pins, for the status is older"""
+        try:
+            s.poll()
+        except linuxcnc.error:
+            return False
+        return not value("motion.motion-enabled", 1) or s.interp_state == linuxcnc.INTERP_IDLE and not value("motion.current-vel")
+
     def off():
         try:
-            c["machine-ok"] = False
+            allow(False)
         except Exception:               # the component is gone
             pass
     atexit.register(off)                # also when this helper ends on an error
@@ -392,10 +474,14 @@ def main():
     except ValueError:
         keep = 100
     session, program, s = Session(os.path.join(folder(), SESSION)), None, None
-    told, lacks, p, k = False, [], {}, 0
+    told, lacks, p, k = False, None, {}, 0
     barred, seen = [], None             # what was told last about machine-ok; what the last look found
+    locks, held, state, window = (ini.find("TP3", "LOCK") or "1").strip() != "0", "", None, None      # the lock is wanted; the driver it holds for; the machine at the last look; the offer
+    due = False                         # the lock has to be looked at
     on, name, count, waits = None, "", 0, False     # when the machine was switched on; the opened program and LinuxCNC's count of commands at the last look at rest; the end of the program is read
     before = {n: 0 for n in COUNTS}     # the counts while no program ran
+    had, ended = {}, set()              # planner and checker as they were seen running; the ones that are gone, and said
+    faulted = 0                         # the count of faults at the last look
 
     def setup():
         line = read("/proc/%d/cmdline" % p.get("tp3chk", 0))
@@ -418,13 +504,23 @@ def main():
         time.sleep(0.005 if program is not None and program.over else 0.02)
         if k % 100 == 0:                 # every two seconds
             p = processes()
-            c["ready"] = all(n in p for n in NAMES)
+            had.update((n, p[n]) for n in NAMES if n in p)
+            both = all(n in p for n in NAMES)
+            c["ready"] = both           # never read again: a component gives its method ready() under that name
             setup()
             found = bars(c, p)
-            c["machine-ok"] = not found
+            allow(not found)
+            if both:
+                lacks = missing(p)
             steady, seen = found == seen, found         # the same in two looks: not only planner and checker still starting
         if k % 25 == 0 and not all(read("/proc/%d/comm" % p.get(n, 0)) == n for n in NAMES):
-            c["machine-ok"] = False     # planner or checker has ended: told to the chain within half a second
+            allow(False)                # planner or checker has ended: told to the chain within half a second
+        if k % 25 == 0:
+            for n in set(had) - ended:
+                if read("/proc/%d/stat" % had[n]).rpartition(")")[2].split()[:1] in ([], ["Z"]):
+                    ended.add(n)
+                    if any(read("/proc/%s/comm" % q) == "milltask" for q in os.listdir("/proc") if q.isdigit()):    # not while LinuxCNC is being closed: it ends Task first
+                        tell(GONE % n)
         k += 1
         lines = news()
         now = {n: value("tp3mod." + n) for n in COUNTS}
@@ -437,10 +533,35 @@ def main():
             s.poll()
         except linuxcnc.error:
             continue                    # LinuxCNC itself is not up yet
+        was, state = state, s.task_state
+        due |= state == linuxcnc.STATE_ESTOP_RESET != was       # F1, or the machine went off: F2 comes next. Not earlier: LinuxCNC reads the HAL files of the machine and of its window behind the start of Task
+        due |= state == linuxcnc.STATE_ON and was not in (state, linuxcnc.STATE_ESTOP_RESET)        # F2 was faster than this look
+        if due and stands():
+            p = processes()
+            seen = bars(c, p)
+            driver = held or (card() if locks else "")
+            if stands():                # again: the lines above take some hundredths of a second
+                due = False
+                if driver:
+                    c["machine-ok"] = not seen                  # F2 was faster: off again
+                else:
+                    allow(not seen)
+                if driver and not held:                         # behind the value, for the pin brings it along
+                    held = driver
+                    if not lock():
+                        tell("tp3: a driver for real drives is loaded (%s), but the machine file uses motion.enable itself, so tp3 cannot keep the machine off on a PC that is not ready. Please put the pin tp3.machine-ok into its chain" % held)
+                steady, barred = True, []                       # said again
         if steady and seen != barred and hal.pin_has_writer("tp3.machine-ok"):
             barred = seen
             if barred:
-                tell("tp3: the machine stays off: " + "; ".join(barred))
+                tell("tp3: the machine must stay off: " + "; ".join(barred))
+            few = any("processor cores" in b for b in barred)
+            if few or any(b.startswith(CURABLE) for b in barred):
+                script = shutil.which("tp3-machine-setup")
+                if script and not few:
+                    tell("tp3: to prepare this PC close LinuxCNC, then type in a terminal: bash \"%s\" --offer" % script)
+                if window is None and os.environ.get("DISPLAY"):
+                    window = subprocess.Popen([sys.executable, os.path.abspath(__file__), "--offer", held] + barred)
         if s.interp_state == linuxcnc.INTERP_IDLE:
             name, count = s.file, s.echo_serial_number
         if on is None and s.task_state == linuxcnc.STATE_ON:
@@ -456,6 +577,10 @@ def main():
                 tell(t)
         auto = s.task_mode == linuxcnc.MODE_AUTO
         runs = auto and s.interp_state != linuxcnc.INTERP_IDLE
+        if runs and not c["running"] or now["faults"] > faulted and not (runs or c["running"]):
+            for n in ended:             # a program that is started now waits, or ends, for this reason. It can be over before anyone looks: then the count of faults tells of it
+                tell(GONE % n)
+        faulted = now["faults"]
         c["running"] = runs
         if not logs:
             continue
@@ -485,6 +610,8 @@ def main():
             say("tp3log: no more logs: %s" % x)
             logs, program = False, None
     off()
+    if window is not None and window.poll() is None:
+        window.terminate()
     if program is not None:
         try:
             program.close(not program.over)
@@ -493,4 +620,7 @@ def main():
     c.exit()
 
 
-main()
+if sys.argv[1:2] == ["--offer"]:
+    offer(sys.argv[3:], sys.argv[2])
+else:
+    main()
