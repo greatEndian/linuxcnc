@@ -1,0 +1,24 @@
+(b: a locking rotary axis. B turns alone, the lock opens for each turn)
+G20 G90 G17 G40 G49 G54 G94
+G64 P0.001
+G0 X0 Y0 Z1
+G0 B0
+G1 Z0 F300
+G1 X2 Y0.2
+G1 X0
+G0 Z1
+G0 B120
+G0 Z0
+M62 P0
+G1 X2 Y0.4
+G1 X0
+G0 Z1
+G0 B240
+G0 Z0
+M63 P0
+G1 X2 Y0.6
+G1 X0
+G0 Z1
+G0 B0
+G1 X1 Y1
+M2

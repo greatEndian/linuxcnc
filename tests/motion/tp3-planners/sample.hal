@@ -1,0 +1,9 @@
+# X, Y, Z and two outputs of M62 to M65, every servo cycle
+loadrt sampler depth=16000 cfg=fffbb
+setp sampler.0.enable 0
+addf sampler.0 servo-thread
+net x-cmd joint.0.pos-cmd => sampler.0.pin.0
+net y-cmd joint.1.pos-cmd => sampler.0.pin.1
+net z-cmd joint.2.pos-cmd => sampler.0.pin.2
+net out0 motion.digital-out-00 => sampler.0.pin.3
+net out1 motion.digital-out-01 => sampler.0.pin.4

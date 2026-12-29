@@ -1,0 +1,15 @@
+(f: each part with its own modal words)
+G21 G90 G17 G40 G49 G54 G94
+G64 P0.01 R3
+G91
+G1 X1 F100
+G64 P0.01 R0
+G90
+G1 X5 F600
+G64 P0.01 R3
+G1 X8
+G1 X11
+G1 X14
+G1 X17
+G1 X20
+M2

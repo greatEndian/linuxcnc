@@ -1,0 +1,5 @@
+(g: the next line behind G64 R0)
+G21 G90 G94
+G64 P0.01 R0
+G1 X10 F600
+M2

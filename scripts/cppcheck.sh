@@ -88,6 +88,8 @@ while IFS= read -r -d '' d
 do
     # Will give Tcl problems
     case "$d" in emc/usr_intf/axis/extensions*) continue;; esac
+    # Takes longer than the whole job may: check its files one by one, scripts/cppcheck.sh emc/tp3/FILE.c
+    case "$d" in emc/tp3) continue;; esac
 
     echo "I (2/4): checking $d"
     docheck "$d" || result=1

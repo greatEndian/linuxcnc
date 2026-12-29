@@ -1,0 +1,19 @@
+strict: at its end
+tp3chk: mode STRICT
+logs with cycles over the limit: 1
+start.ngc ran to its end
+rt-limit: stopped on a cycle over the limit
+rt-limit: at its end
+tp3chk: mode STRICT
+logs with cycles over the limit: 1
+start.ngc STOPPED on a fault
+start.ngc ran to its end
+development: at its end
+tp3chk: mode DEVELOPMENT
+logs with cycles over the limit: 1
+start.ngc ran to its end
+refused: the program with the refused move is ended
+refused: at its end
+tp3chk: mode STRICT
+refused.ngc STOPPED on a fault
+start.ngc ran to its end

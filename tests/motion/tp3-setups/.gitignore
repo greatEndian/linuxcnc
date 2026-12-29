@@ -1,0 +1,4 @@
+*.out
+*.err
+logs/
+*_cmds.hal

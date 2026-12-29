@@ -1,0 +1,3 @@
+#!/bin/sh
+# tp3 is built on 64 bit PCs with uspace only
+command -v tp3planner > /dev/null

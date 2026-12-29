@@ -1,0 +1,677 @@
+#!/usr/bin/env bash
+# tp3-machine-setup: make a PC ready for LinuxCNC with the planner tp3 (Debian 12 and 13).
+# The default only reads the machine and writes a plan. Only --apply and --undo change it.
+# shellcheck disable=SC2009,SC2015,SC2016,SC2086,SC2155,SC2190
+set -u
+export LC_ALL=C
+shopt -s nullglob
+umask 022
+usage() { cat <<'EOF'
+usage: tp3-machine-setup [--plan [DIR]] [--build] [--one-thread] [--cores LIST] [--user NAME]
+       tp3-machine-setup --apply DIR | --undo          (root; asks for the word yes)
+  --plan DIR     the default: read the machine, write a plan into DIR (./tp3-setup-plan)
+  --build        also the packages for building LinuxCNC
+  --one-thread   switch off the other thread of the realtime core at start-up
+  --cores LIST   physical cores to isolate, 0 = the first (for example 2,3)
+  --user NAME    the user who gets the realtime rights (default: the caller of sudo)
+  --root DIR     TEST ONLY: made-up machine under DIR; commands are logged, not run
+exit code: 0 done, 1 nothing done or a step failed, 2 refused machine or core list, 3 usage
+EOF
+}
+die() { echo "tp3-machine-setup: $*" >&2; exit 1; }
+bad() { echo "tp3-machine-setup: $*" >&2; usage >&2; exit 3; }
+# Packages (a|b: either one is enough, the first name is installed).
+RUN_PKGS='python3 python3-tk python3-numpy python3-cairo python3-gi-cairo python3-opengl
+python3-configobj python3-serial python3-xlib python3-yapps python3-qtpy python3-pyqt5
+python3-pyqt5.qsci python3-pyqt5.qtsvg python3-pyqt5.qtopengl python3-pyqt5.qtwebengine
+pyqt5-dev-tools python3-opencv python3-dbus python3-dbus.mainloop.pyqt5 python3-espeak espeak
+espeak-ng gstreamer1.0-tools sound-theme-freedesktop tcl8.6 tk8.6 tclx8.4|tclx|tclx8.6 bwidget
+tcl-tclreadline|tclreadline blt mesa-utils libgtksourceview-4-dev iptables udev procps psmisc'
+BUILD_PKGS='build-essential pkg-config autoconf automake asciidoctor desktop-file-utils intltool
+libboost-python-dev libepoxy-dev libgl-dev|libgl1-mesa-dev libglu1-mesa-dev libgtk-3-dev
+libcap-dev libmodbus-dev libgpiod-dev libeditreadline-dev|libreadline-dev libtirpc-dev
+libudev-dev libusb-1.0-0-dev libxmu-dev libfmt-dev netpbm python3-dev yapps2
+tcl8.6-dev|tcl-dev tk8.6-dev|tk-dev'
+GRUBCFG=/etc/default/grub.d/tp3.cfg LIMCONF=/etc/security/limits.d/90-tp3.conf SYSCONF=/etc/sysctl.d/90-tp3.conf
+UNIT=/etc/systemd/system/tp3-cpu.service CPUSH=/etc/systemd/system/tp3-cpu.sh
+IRQDROP=/etc/systemd/system/irqbalance.service.d/tp3.conf
+# ---------- arguments, then the guards before anything is read or written ----------
+MODE=plan DIR='' R='' BUILD=0 ONE=0 CORES='' USERARG='' OPTS=0
+need() { [ $# -ge 2 ] && [ -n "$2" ] || bad "$1 needs a value"; }
+while [ $# -gt 0 ]; do
+    case $1 in
+        --plan) MODE=plan; if [ $# -ge 2 ] && [[ $2 != --* ]]; then DIR=$2; shift; fi ;;
+        --apply) need "$@"; MODE=apply DIR=$2; shift ;;
+        --undo) MODE=undo ;;      --root) need "$@"; R=$2; shift ;;
+        --build) BUILD=1 OPTS=1 ;; --one-thread) ONE=1 OPTS=1 ;;
+        --cores) need "$@"; CORES=$2 OPTS=1; shift ;;
+        --user) need "$@"; USERARG=$2 OPTS=1; shift ;;
+        -h|--help) usage; exit 0 ;;
+        *) bad "unknown argument $1" ;;
+    esac
+    shift
+done
+if [ "$MODE" != plan ]; then
+    [ -n "${TP3_SETUP_TEST+x}" ] && [ -z "$R" ] &&
+        die "TP3_SETUP_TEST is set: --$MODE runs only with --root on a made-up machine; nothing done"
+    [ -n "$R" ] || [ "$(id -u)" = 0 ] || die "--$MODE is for root only; nothing done"
+    [ "$OPTS" = 0 ] || die "--$MODE takes its options from the plan; nothing done"
+fi
+if [ -n "$R" ]; then
+    [ -d "$R" ] || die "no folder $R"
+    [ "$R" -ef / ] && die "--root must not be the real root; nothing done"
+    R=$(cd -- "$R" && pwd -P) || die "cannot enter the folder given with --root"
+    [ -d "$R/proc" ] || die "no made-up machine under $R"
+fi
+user_ok() { [[ $1 =~ ^[A-Za-z_][A-Za-z0-9_.-]*\$?$ ]]; }
+check_values() {
+    [ -z "$USERARG" ] || user_ok "$USERARG" || die "bad value for the user; nothing done"
+    [ -z "$CORES" ] || [[ $CORES =~ ^[0-9]{1,4}([,-][0-9]{1,4})*$ ]] || die "bad value for the core list; nothing done"
+    [[ $BUILD =~ ^[01]$ && $ONE =~ ^[01]$ ]] || die "bad value in the options; nothing done"
+}
+check_values
+# ---------- helpers ----------
+rd() { local v=''; [ -r "$R$1" ] && { IFS= read -r v < "$R$1"; } 2>/dev/null; printf '%s' "$v"; }
+expand() { # "0-2,5" -> "0 1 2 5"; other words are skipped
+    local part a b i out='' IFS=,
+    for part in $1; do
+        [[ $part =~ ^([0-9]+)(-([0-9]+))?$ ]] || continue
+        a=$((10#${BASH_REMATCH[1]})); b=$((10#${BASH_REMATCH[3]:-$a}))
+        for ((i=a; i<=b && i<4096; i++)); do out+="$i "; done
+    done
+    printf '%s' "${out% }"
+}
+sorted() { printf '%s\n' $1 | sort -n -u | tr '\n' ' ' | sed 's/ $//'; }
+ranges() { # "1 2 3 5" -> "1-3,5"
+    local c from='' to='' out=''
+    for c in $1 end; do
+        if [ -n "$from" ] && [ "$c" != end ] && [ "$c" = $((to+1)) ]; then to=$c; continue; fi
+        [ -z "$from" ] || { out+=${out:+,}$from; [ "$to" = "$from" ] || out+="-$to"; }
+        from=$c to=$c
+    done
+    printf '%s' "$out"
+}
+has() { [[ " $1 " == *" $2 "* ]]; }
+same_file() { [ -f "$1" ] && cmp -s "$1" "$2"; }
+# ---------- cores: sets NCORE PICK ISO REST RT OTHERS SLOW; REFUSE says why not ----------
+cores_read() {
+    local online present c s key spoff='' partner='' m i k
+    local -A group=()
+    local -a core=() cand=()
+    online=$(expand "$(rd /sys/devices/system/cpu/online)")
+    present=$(expand "$(rd /sys/devices/system/cpu/present)")
+    # A thread that our own start-up script switched off still belongs to its core.
+    if [ -f "$R$CPUSH" ]; then
+        s=$(sed -n 's/^SPARE="\([0-9 ]*\)"$/\1/p' "$R$CPUSH")
+        for c in $s; do has "$present" "$c" && ! has "$online" "$c" && spoff+="$c "; done
+        for c in $(sorted "$(sed -n 's/^CPUS="\([0-9 ]*\)"$/\1/p' "$R$CPUSH")"); do has "$s" "$c" || partner=$c; done
+    fi
+    for c in $online; do
+        m=$(expand "$(rd "/sys/devices/system/cpu/cpu$c/topology/thread_siblings_list")")
+        m=${m:-$c}
+        [ -n "$partner" ] && has "$m" "$partner" && m+=" $spoff"
+        m=$(sorted "$m")
+        group[${m%% *}]=$m
+    done
+    for key in $(sorted "${!group[*]}"); do core+=("${group[$key]}"); done
+    NCORE=${#core[@]}
+    FAST=$(expand "$(rd /sys/devices/cpu_core/cpus)") SLOW=$(expand "$(rd /sys/devices/cpu_atom/cpus)")
+    [ -n "$FAST" ] && [ -n "$SLOW" ] || SLOW=''
+    for ((i=0; i<NCORE; i++)); do
+        [ -n "$SLOW" ] && ! has "$FAST" "${core[i]%% *}" || cand+=("$i")
+    done
+    PICK='' ISO='' REST='' RT='' OTHERS='' REFUSE=''
+    k=${#cand[@]}
+    if [ "$NCORE" -lt 2 ]; then REFUSE="one physical core: LinuxCNC with this planner needs at least two"
+    elif [ -n "$CORES" ]; then
+        local part a b # the list is taken whole or refused: no part of it is ever left out
+        for part in ${CORES//,/ }; do
+            [[ $part =~ ^([0-9]+)(-([0-9]+))?$ ]] || { REFUSE="core list: $part is neither a core nor a range"; break; }
+            a=$((10#${BASH_REMATCH[1]})); b=$((10#${BASH_REMATCH[3]:-$a}))
+            [ "$a" -le "$b" ] || { REFUSE="core list: the range $part runs backwards"; break; }
+            for ((i=a; i<=b; i++)); do
+                if has "$PICK" "$i"; then REFUSE="core $i is named twice"
+                elif [ "$i" -ge "$NCORE" ]; then REFUSE="no physical core $i (cores 0 to $((NCORE-1)))"
+                elif [ "$i" = 0 ]; then REFUSE="core 0 stays for the system and is not isolated"
+                elif ! has "${cand[*]}" "$i"; then REFUSE="core $i is a slow core; only fast cores are isolated"
+                fi
+                [ -z "$REFUSE" ] || break
+                PICK+="${PICK:+ }$i"
+            done
+            [ -z "$REFUSE" ] || break
+        done
+        PICK=$(sorted "$PICK")
+    elif [ "$k" -ge 5 ]; then PICK="${cand[k-3]} ${cand[k-2]} ${cand[k-1]}"
+    elif [ "$k" = 4 ]; then PICK="${cand[1]} ${cand[2]} ${cand[3]}"
+    elif [ "$k" = 3 ]; then PICK="${cand[1]} ${cand[2]}"
+    elif [ "$k" = 2 ]; then PICK="${cand[1]}"
+    else REFUSE="only one fast core: there is no fast core left to isolate"; fi
+    [ -z "$REFUSE" ] || return 0
+    for i in $PICK; do ISO+=" ${core[i]}"; done
+    ISO=$(sorted "$ISO")
+    for c in $(sorted "$online $spoff"); do has "$ISO" "$c" || REST+="${REST:+ }$c"; done
+    RT=${ISO##* } # LinuxCNC takes the highest isolated CPU
+    for i in $PICK; do
+        has "${core[i]}" "$RT" || continue
+        for c in ${core[i]}; do [ "$c" = "$RT" ] || OTHERS+="${OTHERS:+ }$c"; done
+    done
+}
+# ---------- boot line ----------
+have_grub() { [ -f "$R/etc/default/grub" ] && [ -e "$R/usr/sbin/update-grub" ]; }
+conf_line() { # what update-grub would put on the boot line. $1: '' as the files are, - without tp3.cfg,
+    # else a file read at the place of tp3.cfg in the order; then one line "file<TAB>boot line" after each file
+    env -i PATH="$PATH" bash -c 'say() { local l="${GRUB_CMDLINE_LINUX:-} ${GRUB_CMDLINE_LINUX_DEFAULT:-}"; printf "%s\t%s\n" "$1" "${l//$'\''\n'\''/ }"; }
+        . "$1/etc/default/grub" >/dev/null
+        _d=$1/etc/default/grub.d _all=("$1"/etc/default/grub.d/*.cfg)
+        case $2 in ""|-) ;; *) _all+=("$_d/tp3.cfg") ;; esac
+        mapfile -t _all < <(printf "%s\n" "${_all[@]}" | sort -u) # a sourced file cannot eat the list
+        for _f in "${_all[@]}"; do
+            if [ "$_f" = "$_d/tp3.cfg" ] && [ -n "$2" ]; then [ "$2" = - ] && continue; . "$2" >/dev/null
+            elif [ -f "$_f" ]; then . "$_f" >/dev/null
+            else continue; fi
+            case $2 in ""|-) ;; *) say "${_f#"$1"}" ;; esac
+        done
+        case $2 in ""|-) printf "%s %s" "${GRUB_CMDLINE_LINUX:-}" "${GRUB_CMDLINE_LINUX_DEFAULT:-}" ;; esac' _ "$R" "${1:-}" 2>/dev/null
+}
+arrives() { # planned-file wanted... -> LOST: words that do not arrive; DROPS: the files that drop them
+    local f=$1 w name line had last by; shift
+    local -a after=()
+    mapfile -t after < <(conf_line "$f")
+    LOST='' DROPS=''
+    for w in "$@"; do
+        had=0 last=0 by=''
+        for line in "${after[@]}"; do
+            name=${line%%$'\t'*}
+            if line_has "${line#*$'\t'}" "$w"; then had=1 last=1
+            else [ $last = 0 ] || by=$name; last=0; fi
+        done
+        [ $last = 1 ] && continue
+        LOST+="${LOST:+ }$w"
+        [ $had = 0 ] || has "$DROPS" "$by" || DROPS+="${DROPS:+ }$by"
+    done
+}
+# ---------- files of others ----------
+foreign() { # path -> something of that name is there that this script did not write
+    { [ -e "$R$1" ] || [ -L "$R$1" ]; } || return 1
+    [ -f "$R$1" ] && head -n 2 -- "$R$1" 2>/dev/null | grep -q '^# tp3-machine-setup' && return 1
+    return 0
+}
+canon() { # value of a boot word -> sorted flags and CPU list
+    local p flags='' IFS=,
+    for p in $1; do [[ $p =~ ^[0-9]+(-[0-9]+)?$ ]] || flags+="$p "; done
+    IFS=' '
+    printf '%s|%s' "$(printf '%s\n' $flags | sort | tr '\n' ' ')" "$(sorted "$(expand "$1")")"
+}
+line_has() { # line word -> the line has this key with this value
+    local w
+    for w in $1; do [[ $w == "${2%%=*}="* ]] && [ "$(canon "${w#*=}")" = "$(canon "${2#*=}")" ] && return 0; done
+    return 1
+}
+conflicts() { # line source wanted... -> the words that are there with another value
+    local line=$1 src=$2 w have; shift 2
+    for have in "$@"; do
+        for w in $line; do
+            [[ $w == "${have%%=*}="* ]] || continue
+            [ "$(canon "${w#*=}")" = "$(canon "${have#*=}")" ] || printf '%s (%s, wanted %s) ' "$w" "$src" "$have"
+        done
+    done
+}
+# ---------- rights ----------
+limit_eff() { # item extra-file -> LVAL, LWHERE: what pam_limits would give WHO
+    local item=$1 f d t i v _ lvl best=0
+    local -A files=()
+    local -a list=("$R/etc/security/limits.conf")
+    LVAL='' LWHERE=''
+    for f in "$R"/etc/security/limits.d/*.conf; do files[${f##*/}]=$f; done
+    [ -z "$2" ] || files[90-tp3.conf]=$2
+    while IFS= read -r f; do [ -z "$f" ] || list+=("${files[$f]}"); done < <(printf '%s\n' "${!files[@]}" | sort)
+    for f in "${list[@]}"; do
+        [ -r "$f" ] || continue
+        while read -r d t i v _ || [ -n "$d" ]; do
+            [ "$i" = "$item" ] && { [ "$t" = - ] || [ "$t" = soft ]; } || continue
+            lvl=0 # a user's own line beats a group line, which beats a line for all
+            if [ "$d" = "$WHO" ]; then lvl=3
+            elif [[ $d == @* ]] && has "$GROUPS_OF" "${d#@}"; then lvl=2
+            elif [ "$d" = '*' ]; then lvl=1; fi
+            [ $lvl -gt 0 ] && [ $lvl -ge $best ] && best=$lvl LVAL=$v LWHERE=${f#"$R"}
+        done < "$f"
+    done
+}
+rights_ok() { # extra-file
+    limit_eff rtprio "$1"; local p=$LVAL pw=$LWHERE
+    limit_eff memlock "$1"
+    SEEN="rtprio ${p:-not set}, memlock ${LVAL:-not set}" OVER=$LWHERE
+    [[ $p =~ ^[0-9]+$ ]] && [ "$p" -ge 99 ] || { OVER=$pw; return 1; }
+    [[ $LVAL == unlimited || $LVAL == infinity || $LVAL == -1 ]]
+}
+sysctl_persisted() { # extra-file -> PVAL, PWHERE: the value set at the next start-up
+    local d f n line
+    local -A files=()
+    for d in /etc/sysctl.d /run/sysctl.d /usr/local/lib/sysctl.d /usr/lib/sysctl.d /lib/sysctl.d; do
+        for f in "$R$d"/*.conf; do n=${f##*/}; [ -n "${files[$n]:-}" ] || files[$n]=$f; done
+    done
+    [ -z "$1" ] || files[90-tp3.conf]=$1
+    PVAL='' PWHERE=''
+    while IFS= read -r n; do
+        [ -n "$n" ] && [ -r "${files[$n]}" ] || continue
+        while IFS= read -r line || [ -n "$line" ]; do
+            [[ $line =~ ^[[:space:]]*-?kernel[./]sched_rt_runtime_us[[:space:]]*=[[:space:]]*(-?[0-9]+) ]] &&
+                PVAL=${BASH_REMATCH[1]} PWHERE=${files[$n]#"$R"}
+        done < "${files[$n]}"
+    done < <(printf '%s\n' "${!files[@]}" | sort)
+}
+# ---------- the files of a plan ----------
+new_file() { mkdir -p "$(dirname "$P/files$1")" && cat > "$P/files$1" || die "cannot write the plan in $P"; }
+drop_file() { rm -f -- "$P/files$1"; }
+cpu_files() { # CPUS SPARE
+    new_file $UNIT <<'EOF'
+# tp3-machine-setup: power saving settings for the isolated CPUs
+[Unit]
+Description=tp3 power saving settings on the isolated CPUs
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/bash /etc/systemd/system/tp3-cpu.sh start
+ExecStop=/bin/bash /etc/systemd/system/tp3-cpu.sh stop
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    { printf '%s\n' '#!/bin/bash' \
+          '# tp3-machine-setup: governor performance and no C-state deeper than C1 on the isolated CPUs.' \
+          "CPUS=\"$1\"" "SPARE=\"$2\""
+      cat <<'EOF'
+R=${TP3_ROOT:-}
+STATE=$R/run/tp3-cpu.state
+put() { # path value : remember the old value, then write the new one
+    [ -w "$R$1" ] || return 0
+    printf '%s %s\n' "$1" "$(cat "$R$1")" >> "$STATE"
+    echo "$2" > "$R$1"
+}
+case ${1:-} in
+start)
+    [ -e "$STATE" ] && exit 0
+    : > "$STATE" || exit 1
+    for c in $CPUS; do
+        d=/sys/devices/system/cpu/cpu$c
+        put "$d/cpufreq/scaling_governor" performance
+        for s in "$R$d"/cpuidle/state*; do
+            [ -e "$s/name" ] || continue
+            case $(cat "$s/name") in POLL|C1|C1_ACPI|C1-*) ;; *) put "${s#"$R"}/disable" 1 ;; esac
+        done
+    done
+    for c in $SPARE; do put "/sys/devices/system/cpu/cpu$c/online" 0; done ;;
+stop)
+    [ -e "$STATE" ] || exit 0
+    tac "$STATE" | while read -r f v; do echo "$v" > "$R$f"; done
+    rm -f "$STATE" ;;
+*) echo "usage: $0 start|stop" >&2; exit 2 ;;
+esac
+EOF
+    } | new_file $CPUSH
+}
+# ---------- the plan ----------
+step() { printf -v "S$1" 'STEP %s  %s\n  now:   %s\n  after: %s\n  why:   %s\n  undo:  %s\n' "$@"; } # nr title now after why undo
+identity() { printf 'machine-id %s\nhost %s\nkernel %s\nboot-line %s\n' "$(rd /etc/machine-id)" \
+        "$(rd /etc/hostname)" "$(rd /proc/sys/kernel/osrelease)" "$(rd /proc/cmdline)"; }
+make_plan() { # folder -> writes the plan; returns 2 when the machine or core list is refused
+    P=$1
+    local S1='' S2='' S3='' S4='' S5='' S6='' c g a w found s
+    local -a hints=() cmds=() undo=() miss=()
+    if [ -e "$P" ]; then
+        [ -d "$P" ] || die "$P is not a folder"
+        if grep -qs '^tp3-machine-setup plan' "$P/plan.txt"; then rm -rf -- "$P/files"
+        elif [ -n "$(ls -A -- "$P")" ]; then die "$P is not empty and holds no earlier plan"; fi
+    fi
+    mkdir -p "$P/files" || die "cannot create $P"
+    # the user who gets the rights
+    WHO=${USERARG:-${SUDO_USER:-}}
+    [ -n "$WHO" ] || { if [ -n "$R" ]; then WHO=$(rd /cmd/user); else WHO=$(id -un); fi; }
+    user_ok "$WHO" || die "bad value for the user; nothing done"
+    if [ -n "$R" ]; then
+        g=$(awk -F: -v u="$WHO" '$1==u {print $4}' "$R/etc/passwd")
+        [ -n "$g" ] || die "no user $WHO"
+        GROUPS_OF=$(awk -F: -v u="$WHO" -v g="$g" '$3==g || index("," $4 ",", "," u ",") {printf "%s ", $1}' "$R/etc/group")
+    else
+        GROUPS_OF=$(id -nG -- "$WHO" 2>/dev/null) || die "no user $WHO"
+    fi
+    identity > "$P/machine.id" || die "cannot write the plan in $P"
+    printf 'build=%s\none=%s\ncores=%s\nuser=%s\n' "$BUILD" "$ONE" "$CORES" "$WHO" > "$P/options"
+    cores_read
+    if [ -n "$REFUSE" ]; then
+        printf 'tp3-machine-setup plan\nREFUSED: %s\n' "$REFUSE" > "$P/plan.txt"
+        : > "$P/commands.txt"; echo '# nothing to undo' > "$P/undo.txt"
+        return 2
+    fi
+    local L REST_L npick
+    L=$(ranges "$ISO") REST_L=$(ranges "$REST") npick=$(wc -w <<< "$PICK")
+    [ "$npick" -ge 2 ] ||
+        hints+=("CAUTION: only one isolated core: below the supported minimum of 4 physical cores with 2 isolated")
+    [ "$NCORE" = 3 ] && [ "$npick" = 2 ] && hints+=("NOTE: three physical cores: planner and checker share core 1")
+    [ -z "$SLOW" ] || hints+=("NOTE: fast and slow cores mixed: only fast cores are isolated")
+    for c in $GRUBCFG $LIMCONF $SYSCONF $UNIT $CPUSH $IRQDROP; do
+        ! foreign "$c" || hints+=("HINT: $c was not written by this script (no '# tp3-machine-setup' line at its top): left alone, its step is not planned")
+    done
+    local other="CPU $(ranges "$OTHERS") (other thread of the realtime core)"
+    if [ -n "$OTHERS" ] && [ "$ONE" = 1 ]; then hints+=("NOTE: $other is switched off at start-up")
+    elif [ -n "$OTHERS" ]; then hints+=("HINT: $other stays empty: switch it off in the BIOS or with --one-thread")
+    elif [ "$ONE" = 1 ]; then hints+=("NOTE: --one-thread: the realtime core has one thread, there is nothing to switch off"); fi
+    # step 1: packages
+    local deb rt=0 got want=$RUN_PKGS
+    deb=$(rd /etc/debian_version)
+    case $deb in 12*|13*|trixie*) ;; *) hints+=("HINT: made for Debian 12 and 13; this is '${deb:-unknown}'") ;; esac
+    [[ $(rd /sys/kernel/realtime) == 1 || $(rd /proc/sys/kernel/version) == *PREEMPT[_\ ]RT* ]] && rt=1
+    if [ -n "$R" ]; then got=$(cat "$R/cmd/packages" 2>/dev/null)
+    else got=$(dpkg-query -W -f='${Package} ${db:Status-Status} ${Provides}\n' 2>/dev/null); fi
+    got=$(awk '$2=="installed" { print $1; for(i=3;i<=NF;i++) { p=$i; sub(/,$/,"",p); if (p !~ /^[(]|[)]$/) print p } }' <<< "$got" | tr '\n' ' ')
+    if [ -z "$got" ]; then
+        hints+=("HINT: the package list cannot be read; packages are not checked")
+    else
+        if [ $rt = 0 ] && has "$got" linux-image-rt-amd64; then
+            hints+=("NOTE: the realtime kernel is installed but not running: restart and start it")
+        elif [ $rt = 0 ]; then miss+=(linux-image-rt-amd64); fi
+        [ "$BUILD" = 0 ] || want+=" $BUILD_PKGS"
+        for g in $want; do
+            found=0
+            for a in ${g//|/ }; do has "$got" "$a" && found=1; done
+            [ $found = 1 ] || miss+=("${g%%|*}")
+        done
+    fi
+    if [ ${#miss[@]} -gt 0 ]; then
+        cmds+=("apt-get install -y --no-remove ${miss[*]}")
+        step 1 Packages "missing: ${miss[*]}" "installed with one apt-get line, with the packages they recommend (services of those may start)" \
+            "LinuxCNC with this planner needs them." "packages stay installed (this script never removes a package)."
+        undo+=("# packages stay installed: ${miss[*]}")
+    fi
+    # step 2: boot line
+    local -a words=("isolcpus=domain,managed_irq,$L" "nohz_full=$L" "rcu_nocbs=$L" "irqaffinity=$REST_L") lack=()
+    local running conf='' conf2='' base clash off=0 why2="The kernel then keeps other work and interrupts off the isolated cores."
+    running=$(rd /proc/cmdline)
+    have_grub && conf=$(conf_line)
+    clash=$(conflicts "$running" running "${words[@]}")$(conflicts "$conf" configured "${words[@]}")
+    for w in "${words[@]}"; do line_has "$running" "$w" || off=1; done
+    local keep=0 # 1: the cores chosen here are not the isolated ones; steps 5 and 6 wait
+    [ -z "$clash" ] || [ -n "$CORES" ] || keep=1
+    if [ -n "$clash" ]; then
+        s="Steps 5 and 6 use the cores of --cores; to change the boot line, remove the old words, restart and plan again."
+        [ $keep = 0 ] || s="Steps 5 and 6 are not planned: run again with --cores LIST to keep the present ones; to take the cores named above, remove the old words, restart and plan again."
+        hints+=("HINT: boot line not changed, another value is there: ${clash% }. $s")
+    elif have_grub; then
+        base=$(conf_line -)
+        for w in "${words[@]}"; do line_has "$base" "$w" || lack+=("$w"); done
+        LOST=''
+        if [ ${#lack[@]} -gt 0 ] && ! foreign $GRUBCFG; then
+            new_file $GRUBCFG <<EOF
+# tp3-machine-setup: isolation of the realtime, planner and checker cores
+GRUB_CMDLINE_LINUX_DEFAULT="\$GRUB_CMDLINE_LINUX_DEFAULT ${lack[*]}"
+EOF
+            arrives "$P/files$GRUBCFG" "${words[@]}"
+            if [ -n "$LOST" ]; then
+                drop_file $GRUBCFG
+                hints+=("HINT: boot line not changed: ${DROPS:-a file of /etc/default/grub.d} is read after $GRUBCFG and drops $LOST: change that file and plan again")
+            elif same_file "$R$GRUBCFG" "$P/files$GRUBCFG"; then drop_file $GRUBCFG
+            else
+                cmds+=("update-grub")
+                step 2 'Boot line' "without: ${lack[*]}" "$GRUBCFG adds: ${lack[*]}" "$why2" \
+                    "remove $GRUBCFG (or put the old one back) and run update-grub."
+                undo+=("restore $GRUBCFG" "update-grub")
+            fi
+        fi
+        local unset=''; for w in "${words[@]}"; do line_has "$conf" "$w" || unset=1; done
+        [ -n "$LOST$unset" ] || conf2=1         # the words are configured: at the latest after a restart they hold
+        [ -z "$S2$LOST$unset" ] && [ $off = 1 ] &&
+            hints+=("NOTE: the boot line is configured but not yet running: a restart is still needed")
+    else
+        for w in "${words[@]}"; do line_has "$running" "$w" || lack+=("$w"); done
+        [ ${#lack[@]} = 0 ] || step 2 'Boot line (no GRUB: nothing is written)' "without: ${lack[*]}" \
+            "add these words with your boot loader: ${lack[*]}" "$why2" "take the words out again with your boot loader."
+    fi
+    # step 4: rights
+    local now4='' after4='' undo4='' thr seen pers sysok=1 f4=0
+    ! { foreign $LIMCONF || foreign $SYSCONF; } || f4=1 # a file of another writer: no step 4
+    if [ $f4 = 1 ]; then :
+    elif [ "$WHO" = root ]; then
+        hints+=("HINT: no user to give the realtime rights to: run with --user NAME")
+    elif ! rights_ok ''; then
+        seen=$SEEN
+        new_file $LIMCONF <<EOF
+# tp3-machine-setup: realtime rights for LinuxCNC
+$WHO - rtprio 99
+$WHO - memlock unlimited
+EOF
+        if rights_ok "$P/files$LIMCONF"; then
+            now4="user $WHO has $seen" after4="$LIMCONF: rtprio 99, memlock unlimited"
+            undo4="remove $LIMCONF"; undo+=("restore $LIMCONF")
+        else
+            hints+=("HINT: limits for $WHO are overridden by $OVER ($SEEN): change that file; $LIMCONF is not written")
+            drop_file $LIMCONF
+        fi
+    fi
+    thr=$(rd /proc/sys/kernel/sched_rt_runtime_us)
+    sysctl_persisted ''
+    pers=$PVAL
+    if [ $f4 = 0 ] && [ "$PVAL" != -1 ]; then
+        new_file $SYSCONF <<'EOF'
+# tp3-machine-setup: never throttle realtime threads
+kernel.sched_rt_runtime_us = -1
+EOF
+        sysctl_persisted "$P/files$SYSCONF"
+        if [ "$PVAL" != -1 ]; then
+            hints+=("HINT: kernel.sched_rt_runtime_us is set to $PVAL by $PWHERE, which is read later: change that file")
+            drop_file $SYSCONF; sysok=0
+        elif same_file "$R$SYSCONF" "$P/files$SYSCONF"; then drop_file $SYSCONF
+        else
+            after4+="${after4:+; }$SYSCONF: kernel.sched_rt_runtime_us = -1"
+            undo4+="${undo4:+; }remove $SYSCONF"; undo+=("restore $SYSCONF")
+        fi
+    fi
+    if [ $f4 = 0 ] && [ $sysok = 1 ] && [ -n "$thr" ] && [ "$thr" != -1 ]; then
+        cmds+=("sysctl -w kernel.sched_rt_runtime_us=-1")
+        after4+="${after4:+; }sched_rt_runtime_us = -1 at once"
+        undo4+="${undo4:+; }sysctl -w kernel.sched_rt_runtime_us=$thr"
+        undo+=("sysctl -w kernel.sched_rt_runtime_us=$thr")
+    fi
+    [ -z "$after4" ] || step 4 Rights \
+        "${now4:+$now4; }sched_rt_runtime_us running ${thr:-unknown}, at start-up ${pers:-kernel default}" "$after4" \
+        "LinuxCNC may then run realtime threads and lock its memory, and they are never throttled." "$undo4."
+    # step 5: power saving, on the isolated CPUs only
+    local needpw=0 d state spare='' online on_spare=''
+    [ "$ONE" = 1 ] && spare=$OTHERS
+    online=$(expand "$(rd /sys/devices/system/cpu/online)")
+    for c in $ISO; do
+        d=/sys/devices/system/cpu/cpu$c
+        s=$(rd $d/cpufreq/scaling_governor)
+        [ -z "$s" ] || [ "$s" = performance ] || needpw=1
+        for state in "$R$d"/cpuidle/state*; do
+            state=${state#"$R"}
+            case $(rd "$state/name") in ''|POLL|C1|C1_ACPI|C1-*) ;; *) [ "$(rd "$state/disable")" = 1 ] || needpw=1 ;; esac
+        done
+    done
+    for c in $spare; do has "$online" "$c" && needpw=1; done
+    [ -z "$spare" ] || on_spare="; CPU $(ranges "$spare") offline"
+    cpu_files "$ISO" "$spare"
+    if same_file "$R$UNIT" "$P/files$UNIT" && same_file "$R$CPUSH" "$P/files$CPUSH"; then needpw=0
+    elif [ -e "$R$CPUSH" ]; then needpw=1; fi
+    [ $keep = 0 ] && ! foreign $UNIT && ! foreign $CPUSH || needpw=0
+    if [ $needpw = 0 ]; then
+        drop_file $UNIT; drop_file $CPUSH
+    else
+        step 5 'Power saving' "governor, C-states or threads of CPUs $L not set for realtime" \
+            "tp3-cpu.service at start-up: governor performance, C-states deeper than C1 off on CPUs $L only$on_spare" \
+            "A core that does not sleep or slow down answers the realtime thread in time." \
+            "systemctl disable --now tp3-cpu.service, then remove tp3-cpu.service and tp3-cpu.sh."
+        undo+=("systemctl disable --now tp3-cpu.service" "restore $UNIT" "restore $CPUSH")
+    fi
+    # step 6: interrupts
+    local irq=0 banned
+    if [ -n "$R" ]; then awk '$4=="irqbalance" {f=1} END {exit !f}' "$R/cmd/ps" 2>/dev/null && irq=1
+    else ps -e -o comm= 2>/dev/null | grep -qx irqbalance && irq=1; fi
+    if [ $irq = 1 ] && [ $keep = 0 ] && ! foreign $IRQDROP; then
+        banned=$(sed -n 's/^[[:space:]]*IRQBALANCE_BANNED_CPULIST=//p' "$R/etc/default/irqbalance" 2>/dev/null | tail -n 1 | tr -d "\"'")
+        if [ -n "$banned" ]; then
+            [ "$(sorted "$(expand "$banned")")" = "$ISO" ] ||
+                hints+=("HINT: /etc/default/irqbalance already has IRQBALANCE_BANNED_CPULIST=$banned (wanted $L) and would override a drop-in: not changed")
+        else
+            new_file $IRQDROP <<EOF
+# tp3-machine-setup: keep irqbalance off the isolated CPUs
+[Service]
+Environment=IRQBALANCE_BANNED_CPULIST=$L
+EOF
+            if same_file "$R$IRQDROP" "$P/files$IRQDROP"; then drop_file $IRQDROP
+            else
+                step 6 Interrupts "irqbalance runs and may move interrupts to CPUs $L" \
+                    "$IRQDROP: IRQBALANCE_BANNED_CPULIST=$L (irqbalance keeps running)" \
+                    "Device interrupts then stay off the isolated cores." "remove $IRQDROP and run systemctl daemon-reload."
+                undo+=("restore $IRQDROP")
+            fi
+        fi
+    fi
+    [ -z "$S5$S6" ] || { cmds+=("systemctl daemon-reload"); undo+=("systemctl daemon-reload"); }
+    [ -z "$S5" ] || cmds+=("systemctl enable tp3-cpu.service")
+    s=$(rd /sys/devices/system/cpu/isolated)
+    local after3="isolated: CPUs $L; realtime on CPU $RT"
+    [ -n "$S2$conf2" ] || [ "$(sorted "$(expand "$s")")" = "$ISO" ] || after3="isolated: ${s:-none}, as now (the boot line is not changed, see the HINT)"
+    [ -z "$S2$S5$S6" ] || step 3 Cores "isolated: ${s:-none}" "$after3" \
+        "The last cores are kept for realtime, planner and checker, the first one for the system." "as for steps 2, 5 and 6."
+    {
+        printf 'tp3-machine-setup plan\n'
+        printf 'machine: %s  kernel: %s\n' "$(rd /etc/hostname)" "$(rd /proc/sys/kernel/osrelease)"
+        printf 'options: build=%s one-thread=%s cores=%s user=%s\n' "$BUILD" "$ONE" "${CORES:-auto}" "$WHO"
+        printf 'Cores: isolated CPUs %s (physical cores %s of %s); other CPUs %s; realtime CPU %s\n' \
+            "$L" "$PICK" "$NCORE" "$REST_L" "$RT"
+        [ ${#hints[@]} = 0 ] || printf '%s\n' "${hints[@]}"
+        if [ -n "$S1$S2$S4$S5$S6" ]; then
+            printf '%s' "$S1" "$S2" "$S3" "$S4" "$S5" "$S6"
+            printf 'STEP 7  Afterwards\n  restart, then run tp3-machine-check\n'
+        else
+            printf 'nothing to do\n'
+        fi
+    } > "$P/plan.txt" || die "cannot write the plan in $P"
+    if [ ${#cmds[@]} -gt 0 ]; then printf '%s\n' "${cmds[@]}"; fi > "$P/commands.txt"
+    { echo '# what --undo does after this plan was applied (kept copies are in /var/backups/tp3-setup-<date>)'
+      [ ${#undo[@]} = 0 ] || printf '%s\n' "${undo[@]}"; } > "$P/undo.txt"
+}
+# ---------- apply and undo ----------
+run() { # one command line; on a made-up machine it is only written down
+    local -a w; read -r -a w <<< "$1"
+    if [ -n "$R" ]; then printf '%s\n' "$1" >> "$R/commands.log"; else "${w[@]}"; fi
+}
+say_yes() { # prompt
+    [ -t 0 ] || die "no terminal: nothing done"
+    local a=''; printf '%s' "$1"; IFS= read -r a || a=''
+    [ "$a" = yes ] || die "the answer is not the word yes: nothing done"
+}
+missing_dirs() { # path -> the folders that must be made for it, outermost first
+    local d=${1%/*} out=''
+    while [ -n "$d" ] && [ ! -d "$R$d" ]; do out="$d $out"; d=${d%/*}; done
+    printf '%s' "$out"
+}
+whole() { # source target [-p] : the target is there whole or not at all; no program reads *.tp3-new
+    local t=$2.tp3-new
+    rm -f -- "$t"
+    cp -T ${3:-} -- "$1" "$t" && { [ "${3:-}" = -p ] || chmod 644 "$t"; } && mv -fT -- "$t" "$2" && return 0
+    rm -f -- "$t"; return 1
+}
+boot_menu() { # saved-copy : one line after update-grub reported an error
+    local m=/boot/grub/grub.cfg use='a new one'
+    if [ ! -f "$R$m" ]; then use='missing'; elif cmp -s "$R$m" "$1"; then use='the old one'; fi
+    echo "update-grub failed: the boot menu in use ($m) is $use; --undo leads back" >&2
+}
+apply() {
+    [ -f "$DIR/machine.id" ] && [ -f "$DIR/options" ] || die "no plan in $DIR: nothing done"
+    local k v
+    while IFS='=' read -r k v; do
+        case $k in build) BUILD=$v ;; one) ONE=$v ;; cores) CORES=$v ;; user) USERARG=$v ;; *) die "bad value in $DIR/options: nothing done" ;; esac
+    done < "$DIR/options"
+    check_values
+    case $(rd /etc/debian_version) in 12*|13*|trixie*) ;; *) die "made for Debian 12 and 13: nothing done" ;; esac
+    # The machine is read again; only this fresh plan is carried out, and only if the saved one equals it.
+    WORK=$(mktemp -d) || die "no temporary folder"
+    trap 'rm -rf -- "$WORK"' EXIT
+    local N=$WORK/plan rc=0
+    make_plan "$N" || rc=$?
+    [ $rc != 2 ] || { cat "$N/plan.txt"; die "REFUSED: nothing done"; }
+    cmp -s "$N/machine.id" "$DIR/machine.id" ||
+        die "the plan is from another machine, kernel or boot line: nothing done; make a new plan"
+    diff -r -q "$N" "$DIR" > /dev/null 2>&1 ||
+        die "the machine changed since the plan (or the plan was edited): nothing done; make a new plan"
+    cat "$N/plan.txt"
+    ! grep -qx 'nothing to do' "$N/plan.txt" || return 0
+    local -a files=() cmds=()
+    local f c d
+    while IFS= read -r f; do files+=("${f#"$N/files"}"); done < <(find "$N/files" -type f | sort)
+    mapfile -t cmds < "$N/commands.txt"
+    [ ${#files[@]} -gt 0 ] || [ ${#cmds[@]} -gt 0 ] || { echo 'no step of this plan can be done by this script'; return 0; }
+    say_yes 'Type yes to apply this plan: '
+    # the record for --undo is complete before anything on the machine changes
+    local B man=$WORK/manifest thr unit=0 grub=0 made=' '
+    B=$R/var/backups/tp3-setup-$(date +%Y%m%d-%H%M%S.%N)
+    : > "$man"
+    for d in $(missing_dirs /var/backups/x); do echo "dir $d" >> "$man"; made+="$d "; done
+    mkdir -p "$B/saved" || die "cannot create $B: nothing done"
+    for f in "${files[@]}"; do
+        for d in $(missing_dirs "$f"); do has "$made" "$d" || { echo "dir $d" >> "$man"; made+="$d "; }; done
+        if [ -e "$R$f" ]; then
+            mkdir -p "$B/saved${f%/*}" && cp -p "$R$f" "$B/saved$f" || die "cannot save $f: nothing done"
+            echo "keep $f" >> "$man"
+        else
+            [ "$f" != $UNIT ] || echo "pre systemctl disable --now tp3-cpu.service" >> "$man"
+            echo "new $f" >> "$man"
+        fi
+        case $f in
+            "$GRUBCFG") grub=1 # grub.cfg is kept as a safety copy; undo rebuilds it with update-grub
+                [ ! -f "$R/boot/grub/grub.cfg" ] || cp -p "$R/boot/grub/grub.cfg" "$B/grub.cfg.copy" || die "cannot save grub.cfg: nothing done" ;;
+            /etc/systemd/*) unit=1 ;;
+        esac
+    done
+    [ $grub = 0 ] || echo "post update-grub" >> "$man"
+    [ $unit = 0 ] || echo "post systemctl daemon-reload" >> "$man"
+    thr=$(rd /proc/sys/kernel/sched_rt_runtime_us)
+    for c in "${cmds[@]}"; do
+        [[ $c != 'sysctl -w '* ]] || echo "post sysctl -w kernel.sched_rt_runtime_us=$thr" >> "$man"
+    done
+    whole "$man" "$B/manifest" || die "cannot write $B/manifest: nothing done"
+    sync -f "$B" || die "cannot write the record in $B to the disk: nothing done"
+    for c in "${cmds[@]}"; do [[ $c != apt-get* ]] || run "$c" || die "apt-get failed; no file was changed yet (--undo removes the record)"; done
+    for f in "${files[@]}"; do mkdir -p "$R${f%/*}" && whole "$N/files$f" "$R$f" || die "cannot write $f; run --undo to go back"; done
+    for c in "${cmds[@]}"; do
+        [[ $c == apt-get* ]] || run "$c" && continue
+        [ "$c" != update-grub ] || boot_menu "$B/grub.cfg.copy"
+        die "failed: $c ; run --undo to go back"
+    done
+    echo "done. Kept copies and the record for --undo: $B"
+    echo 'restart, then run tp3-machine-check'
+}
+undo() {
+    local -a all=("$R"/var/backups/tp3-setup-*/manifest) lines=()
+    [ ${#all[@]} -gt 0 ] || die "nothing to undo: no record in /var/backups"
+    local B=${all[-1]%/manifest} kind arg i fail=0
+    mapfile -t lines < "$B/manifest"
+    echo "undo of $B:"
+    printf '  %s\n' "${lines[@]}"
+    say_yes 'Type yes to undo: '
+    for i in "${lines[@]}"; do # the record is in order: stop the service, the files, then the commands
+        read -r kind arg <<< "$i"
+        case $kind in
+            pre) [ ! -f "$R$UNIT" ] || run "$arg" || { echo "failed: $arg" >&2; fail=1; } ;; # not there after a half --apply
+            post) run "$arg" || { echo "failed: $arg" >&2; fail=1; } ;;
+            new) rm -f -- "$R$arg" "$R$arg.tp3-new" || fail=1 ;;
+            keep) whole "$B/saved$arg" "$R$arg" -p && cmp -s "$B/saved$arg" "$R$arg" ||
+                die "cannot restore $arg; undo stops here, the kept copies stay in $B" ;;
+        esac
+    done
+    [ $fail = 0 ] || die "undo is not complete; the kept copies stay in $B"
+    rm -rf -- "$B"
+    for ((i=${#lines[@]}-1; i>=0; i--)); do # folders that --apply made, innermost first, only when empty
+        read -r kind arg <<< "${lines[i]}"
+        [ "$kind" != dir ] || rmdir -- "$R$arg" 2>/dev/null
+    done
+    echo 'undone. Restart to make the old boot line and settings run again.'
+    echo 'Installed packages stay. If a realtime kernel is among them, it still starts first: choose the other one in the boot menu, or remove the package.'
+}
+case $MODE in
+    plan) DIR=${DIR:-./tp3-setup-plan}; rc=0; make_plan "$DIR" || rc=$?; cat "$DIR/plan.txt"; exit $rc ;;
+    apply) apply ;;
+    undo) undo ;;
+esac

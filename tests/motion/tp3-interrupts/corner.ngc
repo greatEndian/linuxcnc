@@ -1,0 +1,9 @@
+(no G64 or G61 word: the corner mode given before is what counts)
+G21 G90 G17 G94
+G1 X10 F3000
+G1 Y10
+G1 A10
+G1 A0
+G1 Y0
+G1 X0
+M2

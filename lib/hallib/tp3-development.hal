@@ -1,0 +1,6 @@
+# The split planner tp3, setup 3, for development: see tp3.hal. The checker
+# writes every broken rule into the log and the program goes on; a stored stop
+# that is not complete still ends it. Not for judging whether a program is right.
+loadusr tp3log
+loadusr -Wn tp3chk tp3chk --dev
+loadusr -Wn tp3planner tp3planner

@@ -1,0 +1,22 @@
+# This release is for simulated axes: do not connect it to a machine. The file
+# shows the guard a machine will need, a HALFILE behind tp3.hal: LinuxCNC can be
+# switched on only while tp3.machine-ok is true (planner and checker run, broken rules stop the
+# program, realtime kernel, two isolated cores, realtime priority and
+# locked memory are there). What is missing is shown in the window.
+#
+# For a machine file whose E-stop chain is only the line
+#   net estop-loop iocontrol.0.user-enable-out iocontrol.0.emc-enable-in
+# In a chain of your own put tp3.machine-ok where the other "ready" signals are.
+# Limit: tp3log sets the pin. Killed hard (kill -9, or because memory ran out) it
+# cannot take the pin back, and the pin stays true. When the planner ends, tp3
+# brings the axes to rest by itself. Before a real machine the pin needs a watchdog.
+# logic, not and2: HAL loads a component only once, and and2 is loaded by many
+# machine files already (axis_mm_tp3.ini: cooling.hal). 0x102 = two inputs, AND
+loadrt logic names=tp3-machine personality=0x102
+addf tp3-machine servo-thread
+# tp3.hal starts tp3log without waiting for it: wait here until its pins are there (60 s at most)
+loadusr -Wn tp3log sleep 60
+unlinkp iocontrol.0.emc-enable-in
+net tp3-machine-ok tp3.machine-ok => tp3-machine.in-00
+net estop-loop => tp3-machine.in-01
+net tp3-machine-on tp3-machine.and => iocontrol.0.emc-enable-in

@@ -1,0 +1,182 @@
+# Feedforward: three simulated axes whose drives answer late, and the way to
+# tell them in advance what comes. Simulation only.
+#
+# What motion gives for joint N in every servo cycle of a program:
+#   joint.N.pos-cmd          the position for now
+#   joint.N.vel-cmd          the speed that belongs to it
+#   joint.N.coarse-pos-cmd   the position TWO cycles later
+#   the same pin, read before motion-controller runs: ONE cycle later
+# While homing and while jogging a joint both position pins show the position
+# for now; jogging an axis of the homed machine is like a program.
+#
+# The drive here takes a speed. It gets every value two cycles late (the bus),
+# and its speed follows with a lag. So the speed it is sent now has to be the
+# one the axis shall have two cycles from now, plus a part for the lag.
+#
+# x-ff.sel0, x-ff.sel1 choose what the drive is told (y and z alike):
+#   0 0  nothing: only the position loop. The axis lags by about 1 mm at full
+#        speed, and motion stops with a following error
+#   1 0  the speed for now
+#   0 1  the mean speed over the cycle that comes next
+#   1 1  the mean speed over the cycle after that, in which the value arrives:
+#        right for this drive, the default
+
+loadrt [KINS]KINEMATICS
+loadrt [EMCMOT]EMCMOT base_period_nsec=[EMCMOT]BASE_PERIOD servo_period_nsec=[EMCMOT]SERVO_PERIOD num_joints=[KINS]JOINTS
+loadrt sum2 names=x-bus1,x-bus2,y-bus1,y-bus2,z-bus1,z-bus2,x-ahead1,y-ahead1,z-ahead1,x-shift,y-shift,z-shift,x-lead,y-lead,z-lead,x-drive,y-drive,z-drive
+loadrt integ names=x-axis,y-axis,z-axis
+loadrt mux2 names=x-hold,y-hold,z-hold
+loadrt ddt names=x-v1,x-v2,y-v1,y-v2,z-v1,z-v2
+loadrt mux4 names=x-ff,y-ff,z-ff
+loadrt pid names=x-pid,y-pid,z-pid
+
+# the simulated drives and axes: first what was sent two cycles ago arrives
+addf x-bus2 servo-thread
+addf x-bus1 servo-thread
+addf x-drive servo-thread
+addf x-axis servo-thread
+addf y-bus2 servo-thread
+addf y-bus1 servo-thread
+addf y-drive servo-thread
+addf y-axis servo-thread
+addf z-bus2 servo-thread
+addf z-bus1 servo-thread
+addf z-drive servo-thread
+addf z-axis servo-thread
+# before motion: what was two cycles ahead in the last cycle is one ahead now
+addf x-ahead1 servo-thread
+addf y-ahead1 servo-thread
+addf z-ahead1 servo-thread
+addf motion-command-handler servo-thread
+addf motion-controller servo-thread
+# off: motion lets pos-cmd follow the axis but leaves coarse-pos-cmd where it
+# was; its jump at the next switching on would be told to the drive as a speed
+addf x-hold servo-thread
+addf y-hold servo-thread
+addf z-hold servo-thread
+addf x-shift servo-thread
+addf y-shift servo-thread
+addf z-shift servo-thread
+addf x-lead servo-thread
+addf y-lead servo-thread
+addf z-lead servo-thread
+addf x-v1 servo-thread
+addf x-v2 servo-thread
+addf x-ff servo-thread
+addf x-pid.do-pid-calcs servo-thread
+addf y-v1 servo-thread
+addf y-v2 servo-thread
+addf y-ff servo-thread
+addf y-pid.do-pid-calcs servo-thread
+addf z-v1 servo-thread
+addf z-v2 servo-thread
+addf z-ff servo-thread
+addf z-pid.do-pid-calcs servo-thread
+
+# X -------------------------------------------------------------------------
+net x-coarse joint.0.coarse-pos-cmd => x-hold.in1
+net x-pos joint.0.pos-cmd => x-hold.in0 x-shift.in1
+net x-on => x-hold.sel
+net x-held x-hold.out => x-lead.in0
+net x-zero x-shift.out => x-lead.in1
+net x-ahead x-lead.out => x-ahead1.in0 x-v2.in
+net x-one x-ahead1.out => x-v1.in
+net x-speed-now joint.0.vel-cmd => x-ff.in1
+net x-speed-1 x-v1.out => x-ff.in2
+net x-speed-2 x-v2.out => x-ff.in3
+net x-told x-ff.out => x-pid.command-deriv
+net Xpos joint.0.motor-pos-cmd => x-pid.command x-shift.in0
+net x-place x-axis.out => joint.0.motor-pos-fb x-pid.feedback
+net x-on joint.0.amp-enable-out => x-pid.enable
+net x-send x-pid.output => x-bus1.in0
+net x-bus x-bus1.out => x-bus2.in0
+net x-got x-bus2.out => x-drive.in0
+net x-runs x-drive.out => x-axis.in x-drive.in1
+
+# Y -------------------------------------------------------------------------
+net y-coarse joint.1.coarse-pos-cmd => y-hold.in1
+net y-pos joint.1.pos-cmd => y-hold.in0 y-shift.in1
+net y-on => y-hold.sel
+net y-held y-hold.out => y-lead.in0
+net y-zero y-shift.out => y-lead.in1
+net y-ahead y-lead.out => y-ahead1.in0 y-v2.in
+net y-one y-ahead1.out => y-v1.in
+net y-speed-now joint.1.vel-cmd => y-ff.in1
+net y-speed-1 y-v1.out => y-ff.in2
+net y-speed-2 y-v2.out => y-ff.in3
+net y-told y-ff.out => y-pid.command-deriv
+net Ypos joint.1.motor-pos-cmd => y-pid.command y-shift.in0
+net y-place y-axis.out => joint.1.motor-pos-fb y-pid.feedback
+net y-on joint.1.amp-enable-out => y-pid.enable
+net y-send y-pid.output => y-bus1.in0
+net y-bus y-bus1.out => y-bus2.in0
+net y-got y-bus2.out => y-drive.in0
+net y-runs y-drive.out => y-axis.in y-drive.in1
+
+# Z -------------------------------------------------------------------------
+net z-coarse joint.2.coarse-pos-cmd => z-hold.in1
+net z-pos joint.2.pos-cmd => z-hold.in0 z-shift.in1
+net z-on => z-hold.sel
+net z-held z-hold.out => z-lead.in0
+net z-zero z-shift.out => z-lead.in1
+net z-ahead z-lead.out => z-ahead1.in0 z-v2.in
+net z-one z-ahead1.out => z-v1.in
+net z-speed-now joint.2.vel-cmd => z-ff.in1
+net z-speed-1 z-v1.out => z-ff.in2
+net z-speed-2 z-v2.out => z-ff.in3
+net z-told z-ff.out => z-pid.command-deriv
+net Zpos joint.2.motor-pos-cmd => z-pid.command z-shift.in0
+net z-place z-axis.out => joint.2.motor-pos-fb z-pid.feedback
+net z-on joint.2.amp-enable-out => z-pid.enable
+net z-send z-pid.output => z-bus1.in0
+net z-bus z-bus1.out => z-bus2.in0
+net z-got z-bus2.out => z-drive.in0
+net z-runs z-drive.out => z-axis.in z-drive.in1
+
+# homing sets the zero of the axis anew: pos-cmd and coarse-pos-cmd jump, the
+# drive does not. So everything is told in the position of the drive: shift =
+# motor-pos-cmd less pos-cmd, lead = the position ahead plus shift
+setp x-shift.gain1 -1
+setp y-shift.gain1 -1
+setp z-shift.gain1 -1
+
+# the lag of the drive: every cycle its speed goes a fifth of the way to the
+# one it was told (4 ms at a servo period of 1 ms). A sum2 with its own output
+# as second input does it (0.2 in + 0.8 out, the sum of the component lowpass):
+# sim_spindle_encoder.hal loads lowpass for itself, and HAL loads it only once
+setp x-drive.gain0 0.2
+setp x-drive.gain1 0.8
+setp y-drive.gain0 0.2
+setp y-drive.gain1 0.8
+setp z-drive.gain0 0.2
+setp z-drive.gain1 0.8
+
+# the position loop, and the two shares told in advance: FF1 the speed itself,
+# FF2 = period * (1 / gain - 1), what the lag takes while the speed changes
+setp x-pid.Pgain 40
+setp y-pid.Pgain 40
+setp z-pid.Pgain 40
+setp x-pid.FF1 1
+setp y-pid.FF1 1
+setp z-pid.FF1 1
+setp x-pid.FF2 0.004
+setp y-pid.FF2 0.004
+setp z-pid.FF2 0.004
+# the position loop compares with the command of THIS cycle, so that the axis
+# keeps pos-cmd and the speed two cycles ahead is the right one; pid compares
+# with the previous one unless told (error-previous-target, default true)
+setp x-pid.error-previous-target 0
+setp y-pid.error-previous-target 0
+setp z-pid.error-previous-target 0
+setp x-ff.sel0 1
+setp x-ff.sel1 1
+setp y-ff.sel0 1
+setp y-ff.sel1 1
+setp z-ff.sel0 1
+setp z-ff.sel1 1
+
+# the emergency stop answers by itself; so does the tool change until
+# axis_manualtoolchange.hal asks for it in a window
+net estop-loop iocontrol.0.user-enable-out iocontrol.0.emc-enable-in
+net tool-prep-loop iocontrol.0.tool-prepare iocontrol.0.tool-prepared
+net tool-change-loop iocontrol.0.tool-change iocontrol.0.tool-changed

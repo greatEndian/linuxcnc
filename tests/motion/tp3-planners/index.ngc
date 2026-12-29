@@ -1,0 +1,6 @@
+(g: LinuxCNC's planner waits for the spindle index)
+G21 G90 G17 G40 G49 G54 G94
+G64 P0.01 R0
+S600 M3
+G33 Z-10 K1
+M2

@@ -1,0 +1,22 @@
+(a: G64 R0 and back with outputs. X runs on, the machine stands at each change)
+G21 G90 G17 G40 G49 G54 G94
+G64 P0.01 R3
+G1 X10 F1200
+M62 P0
+G64 P0.01 R0
+G1 X20
+M63 P0
+G1 X25
+G4 P0.1
+M64 P1
+M62 P0
+G64 P0.01 R3
+G1 X35
+G4 P0.1
+M65 P1
+M63 P0
+G64 P0.01 R0
+G64 P0.01 R3
+G1 X40
+G1 X40 Y5
+M2

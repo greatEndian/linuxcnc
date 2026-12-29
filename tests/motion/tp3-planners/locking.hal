@@ -1,0 +1,12 @@
+# core_sim.hal loops back X Y Z; B here. The lock of B opens as soon as motion asks
+net Bpos joint.3.motor-pos-cmd => joint.3.motor-pos-fb
+net unlock joint.3.unlock => joint.3.is-unlocked
+
+loadrt sampler depth=16000 cfg=ffffb
+setp sampler.0.enable 0
+addf sampler.0 servo-thread
+net x-cmd joint.0.pos-cmd => sampler.0.pin.0
+net y-cmd joint.1.pos-cmd => sampler.0.pin.1
+net z-cmd joint.2.pos-cmd => sampler.0.pin.2
+net b-cmd joint.3.pos-cmd => sampler.0.pin.3
+net unlock => sampler.0.pin.4

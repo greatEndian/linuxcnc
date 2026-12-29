@@ -1,0 +1,6 @@
+(the feed of the last line is below the lowest speed the planner works with, 0.000001 mm per second)
+G21 G90 G17 G64 P0.01
+G0 X0 Y0 Z0 A0
+G1 X10 F3000
+G1 X20 F0.00001
+M2

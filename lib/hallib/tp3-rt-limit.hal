@@ -1,0 +1,9 @@
+# The split planner tp3, setup 2: see tp3.hal. A realtime cycle over its limit
+# while the axes move ends the program with the stored stop. You set the limit in
+# the INI file, in nanoseconds: [TP3]CYCLE_LIMIT; tp3 has none of its own. (To
+# count such cycles only, without a stop: tp3.hal and setp tp3mod.cycle-limit-ns.)
+loadusr tp3log
+loadusr -Wn tp3chk tp3chk
+loadusr -Wn tp3planner tp3planner
+setp tp3mod.cycle-limit-ns [TP3]CYCLE_LIMIT
+setp tp3mod.cycle-limit-stops 1

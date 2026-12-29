@@ -1,0 +1,15 @@
+# The split planner tp3, setup 1, the default: its processes beside realtime.
+# In the INI file: [TRAJ]TPMOD = tp3mod and PLANNER_TYPE = 1, and ONE of these
+# files as a HALFILE after the one that loads motmod:
+#   tp3.hal              a broken rule of the checker ends the program with the
+#                        stop that is stored
+#   tp3-rt-limit.hal     the same, and a realtime cycle over the limit you set
+#                        ends the program as well; for a PC with a realtime
+#                        kernel and isolated processors
+#   tp3-development.hal  the checker only reports broken rules and the program
+#                        goes on; a stored stop that is not complete still ends it
+# Without these lines LinuxCNC runs its own planner. tp3log writes one log for
+# every NC program (linuxcnc/tp3-logs in the home folder) and sets the pins tp3.*.
+loadusr tp3log
+loadusr -Wn tp3chk tp3chk
+loadusr -Wn tp3planner tp3planner

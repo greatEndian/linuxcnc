@@ -1,0 +1,74 @@
+#!/bin/bash
+# tp3-install: from a fresh Debian 12 or 13 to a finished build of this branch,
+# in one folder. Only Debian's own packages are installed; asked for with sudo.
+# usage: bash tp3-install [FOLDER]     default: linuxcnc-tp3 in the home folder
+# Called again it brings the folder up to date and builds what has changed.
+set -euo pipefail
+export LC_ALL=C
+URL=${TP3_URL:-https://github.com/greatEndian/linuxcnc.git}
+BRANCH=tp3-test
+W=${1:-$HOME/linuxcnc-tp3}
+
+say() { printf '\ntp3-install: %s\n' "$*"; }
+stop() { say "$*" >&2; exit 1; }
+
+[ "$(id -u)" != 0 ] || stop 'start it as your normal user; it asks for the password itself (sudo)'
+command -v sudo > /dev/null || stop 'sudo is missing: as root "apt install sudo", then "adduser YOURNAME sudo", then log in again'
+case $W in /*) ;; *) W=$PWD/$W ;; esac
+case $W in *[[:space:]]*) stop "no blanks in the folder, please: $W" ;; esac
+. /etc/os-release
+case "$ID ${VERSION_ID:-}" in
+    'debian 12'|'debian 13') ;;
+    *) say "tried on Debian 12 and 13; this is ${PRETTY_NAME:-another system}. It goes on, but it may not work" ;;
+esac
+[ "$(dpkg --print-architecture)" = amd64 ] || say 'tp3 needs a 64 bit PC (amd64). Here only LinuxCNC itself is built'
+
+mkdir -p "$(dirname "$W")"
+free=$(df --output=avail -k "$(dirname "$W")" | tail -1)
+[ "$free" -ge 5000000 ] || stop "less than 5 GB free for $W"
+
+say 'packages of Debian: git and the compiler'
+sudo apt-get update
+sudo apt-get install -y git build-essential
+if [ -d "$W/.git" ]; then
+    # a clone that was stopped hard has no commit yet, or no index (not checked out)
+    { git -C "$W" rev-parse -q --verify HEAD > /dev/null && [ -f "$W/.git/index" ]; } ||
+        stop "$W holds a clone that was broken off: remove that folder, then run this line again"
+    say "bringing $W up to date"
+    cd "$W"
+    [ "$(git symbolic-ref --short HEAD)" = $BRANCH ] || stop "$W holds another branch"
+    git pull --ff-only
+elif [ -e "$W" ]; then
+    stop "$W is there already and is no clone of this branch: choose another folder"
+else
+    say "loading the source to $W"
+    git clone -b $BRANCH --single-branch "$URL" "$W"
+    cd "$W"
+fi
+
+say 'packages of Debian: what LinuxCNC needs to be built and to run'
+./debian/configure no-docs
+sudo apt-get build-dep -y ./
+
+# one job for each processor, but not more than the memory carries (1 GB for each)
+jobs=$(awk '/^MemAvailable:/ {print int($2 / 1000000)}' /proc/meminfo)
+[ "$jobs" -le "$(nproc)" ] || jobs=$(nproc)
+[ "$jobs" -ge 1 ] || jobs=1
+say "building with $jobs jobs; this takes some minutes"
+cd "$W/src"
+# configured again unless exactly this state was built to its end before
+done=$W/.git/tp3-install
+tip=$(git rev-parse HEAD)
+if [ ! -e "$done" ] || [ "$(cat "$done")" != "$tip" ]; then
+    ./autogen.sh
+    ./configure --with-realtime=uspace
+fi
+make -j"$jobs"
+echo "$tip" > "$done"
+
+say "ready. In every new terminal:
+
+  . $W/scripts/rip-environment
+  linuxcnc $W/configs/sim/axis/axis_mm_tp3.ini
+
+Simulation only: tp3 has never moved a real machine."
