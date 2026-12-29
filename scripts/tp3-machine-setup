@@ -244,18 +244,18 @@ rights_ok() { # extra-file
     [[ $p =~ ^[0-9]+$ ]] && [ "$p" -ge 99 ] || { OVER=$pw; return 1; }
     [[ $LVAL == unlimited || $LVAL == infinity || $LVAL == -1 ]]
 }
-sysctl_persisted() { # extra-file -> PVAL, PWHERE: the value set at the next start-up
+sysctl_persisted() { # name extra-file -> PVAL, PWHERE: the value of kernel.name set at the next start-up
     local d f n line
     local -A files=()
     for d in /etc/sysctl.d /run/sysctl.d /usr/local/lib/sysctl.d /usr/lib/sysctl.d /lib/sysctl.d; do
         for f in "$R$d"/*.conf; do n=${f##*/}; [ -n "${files[$n]:-}" ] || files[$n]=$f; done
     done
-    [ -z "$1" ] || files[90-tp3.conf]=$1
+    [ -z "$2" ] || files[90-tp3.conf]=$2
     PVAL='' PWHERE=''
     while IFS= read -r n; do
         [ -n "$n" ] && [ -r "${files[$n]}" ] || continue
         while IFS= read -r line || [ -n "$line" ]; do
-            [[ $line =~ ^[[:space:]]*-?kernel[./]sched_rt_runtime_us[[:space:]]*=[[:space:]]*(-?[0-9]+) ]] &&
+            [[ $line =~ ^[[:space:]]*-?kernel[./]$1[[:space:]]*=[[:space:]]*(-?[0-9]+) ]] &&
                 PVAL=${BASH_REMATCH[1]} PWHERE=${files[$n]#"$R"}
         done < "${files[$n]}"
     done < <(printf '%s\n' "${!files[@]}" | sort)
@@ -391,6 +391,8 @@ make_plan() { # folder -> writes the plan; returns 2 when the machine or core li
     have_grub && conf=$(conf_line)
     clash=$(conflicts "$running" running "${words[@]}")$(conflicts "$conf" configured "${words[@]}")
     for w in "${words[@]}"; do line_has "$running" "$w" || off=1; done
+    local nohz=0 # 1: nohz_full is there, or this plan adds it
+    [[ " $running $conf " != *' nohz_full='* ]] || nohz=1
     local keep=0 # 1: the cores chosen here are not the isolated ones; steps 5 and 6 wait
     [ -z "$clash" ] || [ -n "$CORES" ] || keep=1
     if [ -n "$clash" ]; then
@@ -416,6 +418,7 @@ EOF
                 step 2 'Boot line' "without: ${lack[*]}" "$GRUBCFG adds: ${lack[*]}" "$why2" \
                     "remove $GRUBCFG (or put the old one back) and run update-grub."
                 undo+=("restore $GRUBCFG" "update-grub")
+                nohz=1
             fi
         fi
         local unset=''; for w in "${words[@]}"; do line_has "$conf" "$w" || unset=1; done
@@ -428,7 +431,7 @@ EOF
             "add these words with your boot loader: ${lack[*]}" "$why2" "take the words out again with your boot loader."
     fi
     # step 4: rights
-    local now4='' after4='' undo4='' thr seen pers sysok=1 f4=0
+    local now4='' after4='' undo4='' tm seen old sysok=1 f4=0 why4=''
     ! { foreign $LIMCONF || foreign $SYSCONF; } || f4=1 # a file of another writer: no step 4
     if [ $f4 = 1 ]; then :
     elif [ "$WHO" = root ]; then
@@ -448,33 +451,34 @@ EOF
             drop_file $LIMCONF
         fi
     fi
-    thr=$(rd /proc/sys/kernel/sched_rt_runtime_us)
-    sysctl_persisted ''
-    pers=$PVAL
-    if [ $f4 = 0 ] && [ "$PVAL" != -1 ]; then
-        new_file $SYSCONF <<'EOF'
-# tp3-machine-setup: never throttle realtime threads
-kernel.sched_rt_runtime_us = -1
-EOF
-        sysctl_persisted "$P/files$SYSCONF"
-        if [ "$PVAL" != -1 ]; then
-            hints+=("HINT: kernel.sched_rt_runtime_us is set to $PVAL by $PWHERE, which is read later: change that file")
-            drop_file $SYSCONF; sysok=0
-        elif same_file "$R$SYSCONF" "$P/files$SYSCONF"; then drop_file $SYSCONF
-        else
-            after4+="${after4:+; }$SYSCONF: kernel.sched_rt_runtime_us = -1"
-            undo4+="${undo4:+; }remove $SYSCONF"; undo+=("restore $SYSCONF")
+    # where nohz_full is: timers stay on their processor. sched_rt_runtime_us is left as it is; a line of an earlier run stays until --undo
+    if [ $nohz = 1 ] && [ $f4 = 0 ]; then
+        tm=$(rd /proc/sys/kernel/timer_migration)
+        sysctl_persisted timer_migration ''
+        now4+="${now4:+; }timer_migration running ${tm:-unknown}, at start-up ${PVAL:-kernel default}"
+        why4=" With nohz_full a realtime thread then wakes up sooner at worst."
+        if [ "$PVAL" != 0 ]; then
+            old=$(grep -s '^kernel.sched_rt_runtime_us' "$R$SYSCONF")
+            printf '%s\n' '# tp3-machine-setup: timers are not moved between the processors' ${old:+"$old"} \
+                'kernel.timer_migration = 0' | new_file $SYSCONF
+            sysctl_persisted timer_migration "$P/files$SYSCONF"
+            if [ "$PVAL" != 0 ]; then
+                hints+=("HINT: kernel.timer_migration is set to $PVAL by $PWHERE, which is read later: change that file")
+                drop_file $SYSCONF; sysok=0
+            else
+                after4+="${after4:+; }$SYSCONF: kernel.timer_migration = 0"
+                undo4+="${undo4:+; }remove $SYSCONF (or put the old one back)"; undo+=("restore $SYSCONF")
+            fi
+        fi
+        if [ $sysok = 1 ] && [ -n "$tm" ] && [ "$tm" != 0 ]; then
+            cmds+=("sysctl -w kernel.timer_migration=0")
+            after4+="${after4:+; }timer_migration = 0 at once"
+            undo4+="${undo4:+; }sysctl -w kernel.timer_migration=$tm"
+            undo+=("sysctl -w kernel.timer_migration=$tm")
         fi
     fi
-    if [ $f4 = 0 ] && [ $sysok = 1 ] && [ -n "$thr" ] && [ "$thr" != -1 ]; then
-        cmds+=("sysctl -w kernel.sched_rt_runtime_us=-1")
-        after4+="${after4:+; }sched_rt_runtime_us = -1 at once"
-        undo4+="${undo4:+; }sysctl -w kernel.sched_rt_runtime_us=$thr"
-        undo+=("sysctl -w kernel.sched_rt_runtime_us=$thr")
-    fi
-    [ -z "$after4" ] || step 4 Rights \
-        "${now4:+$now4; }sched_rt_runtime_us running ${thr:-unknown}, at start-up ${pers:-kernel default}" "$after4" \
-        "LinuxCNC may then run realtime threads and lock its memory, and they are never throttled." "$undo4."
+    [ -z "$after4" ] || step 4 Rights "$now4" "$after4" \
+        "LinuxCNC may then run realtime threads and lock its memory.$why4" "$undo4."
     # step 5: power saving, on the isolated CPUs only
     local needpw=0 d state spare='' online on_spare=''
     [ "$ONE" = 1 ] && spare=$OTHERS
@@ -605,7 +609,7 @@ apply() {
     [ ${#files[@]} -gt 0 ] || [ ${#cmds[@]} -gt 0 ] || { echo 'no step of this plan can be done by this script'; return 0; }
     say_yes 'Type yes to apply this plan: '
     # the record for --undo is complete before anything on the machine changes
-    local B man=$WORK/manifest thr unit=0 grub=0 made=' '
+    local B man=$WORK/manifest unit=0 grub=0 made=' '
     B=$R/var/backups/tp3-setup-$(date +%Y%m%d-%H%M%S.%N)
     : > "$man"
     for d in $(missing_dirs /var/backups/x); do echo "dir $d" >> "$man"; made+="$d "; done
@@ -627,9 +631,10 @@ apply() {
     done
     [ $grub = 0 ] || echo "post update-grub" >> "$man"
     [ $unit = 0 ] || echo "post systemctl daemon-reload" >> "$man"
-    thr=$(rd /proc/sys/kernel/sched_rt_runtime_us)
     for c in "${cmds[@]}"; do
-        [[ $c != 'sysctl -w '* ]] || echo "post sysctl -w kernel.sched_rt_runtime_us=$thr" >> "$man"
+        [[ $c == 'sysctl -w '* ]] || continue
+        k=${c#sysctl -w } k=${k%%=*}
+        echo "post sysctl -w $k=$(rd "/proc/sys/${k//.//}")" >> "$man"
     done
     whole "$man" "$B/manifest" || die "cannot write $B/manifest: nothing done"
     sync -f "$B" || die "cannot write the record in $B to the disk: nothing done"

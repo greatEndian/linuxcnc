@@ -205,6 +205,12 @@ for w in nohz_full rcu_nocbs; do
     row Cores "$w" "${l:-not set}" 'includes the realtime core' "$(judge HINT covers $w)" \
         "Add $w= with the isolated cores to the kernel boot line."
 done
+tm=$(rd /proc/sys/kernel/timer_migration)
+if [ -z "$tm" ]; then v='NOT CHECKED'
+elif [ -z "$(bootarg nohz_full)" ]; then v=OK
+else v=$(judge HINT test "$tm" = 0); fi
+row Cores 'timer_migration' "kernel.timer_migration=${tm:-unknown}" '0 where nohz_full is set' "$v" \
+    'Set kernel.timer_migration = 0 in /etc/sysctl.d (tp3-machine-setup does it): a realtime thread then wakes up sooner at worst.'
 l=$(bootarg irqaffinity)
 irq_ok() { [ -n "$l" ] && [ "$RT" -ge 0 ] && ! has "$(expand "$l")" "$RT"; }
 row Cores 'irqaffinity' "${l:-not set}" 'set, without the realtime core' "$(judge HINT irq_ok)" \
@@ -319,9 +325,13 @@ else
         'Run "sudo make setuid" (or "sudo make setcap") in your LinuxCNC build.'
 fi
 th=$(rd /proc/sys/kernel/sched_rt_runtime_us)
-v=$(judge HINT test "$th" = -1); [ -n "$th" ] || v='NOT CHECKED'
-row Rights 'realtime throttling' "sched_rt_runtime_us=${th:-unknown}" '-1' "$v" \
-    'Set kernel.sched_rt_runtime_us = -1 in /etc/sysctl.d so realtime threads are never throttled.'
+v=HINT t=' (too small: the kernel stops realtime threads early; 0 leaves them no time)'
+if [ -z "$th" ]; then v='NOT CHECKED' t=''
+elif [ "$th" = -1 ]; then v=OK t=' (no limit: a realtime thread that hangs can freeze the PC)'
+elif [[ $th =~ ^[0-9]+$ ]] && [ "$th" -ge 950000 ]; then
+    v=OK t=' (at most this many us of each second; 950000, the kernel default, leaves a guard for the system)'; fi
+row Rights 'realtime throttling' "sched_rt_runtime_us=${th:-unknown}$t" '950000 or -1' "$v" \
+    'Set kernel.sched_rt_runtime_us back to 950000, the kernel default, and look for the file in /etc/sysctl.d that lowers it.'
 
 # ---------- 7 SMI ----------
 if [ -n "$SMI1" ] && [ -n "$SMI2" ]; then

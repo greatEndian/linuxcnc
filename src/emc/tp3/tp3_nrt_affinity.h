@@ -49,7 +49,7 @@ static inline int tp3_nrt_first(uint64_t mask)
 }
 
 static inline const char *tp3_nrt_discover(const char *root, const char *rt_env,
-                                           uint64_t allowed, int allow_cpu0,
+                                           uint64_t allowed, uint64_t refused, int allow_cpu0,
                                            tp3_nrt_placement *out)
 {
     uint64_t online, isolated, rt_mask, cores[64] = {0};
@@ -93,7 +93,7 @@ static inline const char *tp3_nrt_discover(const char *root, const char *rt_env,
     /* isolcpus keeps isolated CPUs out of the launch affinity: the free ones
        are taken from sysfs, as RTAPI does for the servo thread. tp3_nrt_pin
        still verifies the result. */
-    available = online & (allowed | isolated) & ~cores[rt];
+    available = online & (allowed | isolated) & ~cores[rt] & ~refused;
     preferred = available & ~cpu0_core;
     best_effort = ncores == 2 && (available & allowed & 1ull) && !(available & allowed & isolated);
     if (best_effort) {
@@ -101,12 +101,15 @@ static inline const char *tp3_nrt_discover(const char *root, const char *rt_env,
     } else {
         if (!preferred && allow_cpu0) preferred = available & 1ull;
         if (!preferred) {
-            static char refusal[200];
-            snprintf(refusal, sizeof refusal,
+            static char refusal[512];
+            int n = snprintf(refusal, sizeof refusal,
                      "no permitted nRT processor (online=0x%llx isolated=0x%llx "
                      "allowed=0x%llx rt=0x%llx allow_cpu0=%d)",
                      (unsigned long long)online, (unsigned long long)isolated,
                      (unsigned long long)allowed, 1ull << rt, allow_cpu0);
+            for (uint64_t lost = refused; lost; lost &= lost - 1)
+                n += snprintf(refusal + n, sizeof refusal - n, "%s %d",
+                              lost == refused ? "; refused by the system: CPU" : ",", tp3_nrt_first(lost));
             return refusal;
         }
         g = tp3_nrt_first(preferred & isolated);
@@ -118,6 +121,17 @@ static inline const char *tp3_nrt_discover(const char *root, const char *rt_env,
     }
     *out = (tp3_nrt_placement){rt, g, c, best_effort, !(preferred & isolated)};
     return NULL;
+}
+
+/* The bit of a chosen processor that the system does not give us (a cpuset), else 0. tp3_nrt_pin then takes us to our own one. */
+static inline uint64_t tp3_nrt_refused(const char *name, int cpu)
+{
+    cpu_set_t one;
+    CPU_ZERO(&one);
+    CPU_SET(cpu, &one);
+    if (!sched_setaffinity(0, sizeof one, &one)) return 0;
+    fprintf(stderr, "%s: the system refuses CPU %d (%s): left out\n", name, cpu, strerror(errno));
+    return 1ull << cpu;
 }
 
 static inline int tp3_nrt_pin(const char *name, int cpu)
@@ -201,7 +215,7 @@ static inline int tp3_nrt_start_at(const char *root, const char *name,
                                    int allow_cpu0, int *best_effort)
 {
     cpu_set_t initial;
-    uint64_t allowed = 0;
+    uint64_t allowed = 0, refused = 0, lost;
     tp3_nrt_placement p;
     const char *error;
     int cpu;
@@ -216,11 +230,17 @@ static inline int tp3_nrt_start_at(const char *root, const char *name,
     }
     for (int i = 0; i < 64; i++)
         if (CPU_ISSET(i, &initial)) allowed |= 1ull << i;
-    error = tp3_nrt_discover(root, tp3_nrt_rt_env(), allowed, allow_cpu0, &p);
-    if (error) {
-        fprintf(stderr, "%s: %s: refused\n", name, error);
-        return 1;
-    }
+    /* Planner and checker both try both chosen processors: so both leave out the same ones and agree on who gets which. */
+    do {
+        error = tp3_nrt_discover(root, tp3_nrt_rt_env(), allowed, refused, allow_cpu0, &p);
+        if (error) {
+            fprintf(stderr, "%s: %s: refused\n", name, error);
+            return 1;
+        }
+        lost = tp3_nrt_refused(name, p.generator);
+        if (p.checker != p.generator) lost |= tp3_nrt_refused(name, p.checker);
+        refused |= lost;
+    } while (lost);
     if (p.best_effort && declared_n != 24) {
         fprintf(stderr, "%s: TP3 CAUTION: unsupported two-core setup; CPU 0 best-effort requires N=24 ms: refused\n", name);
         return 1;
