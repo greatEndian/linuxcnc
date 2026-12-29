@@ -315,7 +315,7 @@ static int ax_row(void *ctx, int k, tp3g_axis_way *o)
     o->J = hjob.j.rows[s].J;
     o->A = hjob.j.rows[s].A;
     o->vf = ax_feed(s, r->x4s, r->x4vlim);
-    o->vp = r->bridge_row ? fmax(o->vf, ax_feed(s, r->parent_scale, r->parent_vlim)) : o->vf;
+    o->vp = r->bridge_row && (r->x4s == 0.0 || o->s0 < r->old_to) ? fmax(o->vf, ax_feed(s, r->parent_scale, r->parent_vlim)) : o->vf;    /* as old_ceiling in tp3g_section.c */
     return 1;
 }
 

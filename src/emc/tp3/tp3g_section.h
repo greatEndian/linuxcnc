@@ -83,6 +83,8 @@ typedef struct {
     double x0;                                                      /* the absolute planned origin the section starts at (stream x0, K7 and rest observers); 0.0 (memset) = the old relative start, bit for bit */
     int bridge_row; const tp3_rp_row *rowR;                          /* of each region (same count as rowF): the private |r'| bound R >= 1, the cap folds RD(RD(F x ovr) / R), and the factor of the slider (vcap, parent_vlim); NULL = 1 and 1 */
     double parent_scale, parent_vlim;
+    double old_to;                                                   /* after a lowered feed or slider what was allowed before stays the ceiling as far as this: the end of the stop that is stored at the change. A row that begins
+                                                                      * behind it has the new one as its ceiling, so what comes after a faster row is entered at its own speed (as stock: tp.c, tpGetRealFinalVel) */
     int moving_suffix;                                               /* explicit source input; no implicit change to old rest domain rule */
     double v0, a0;                                                  /* exact generator start state at x0 (mm/s, mm/s^2); zero-initialized rest path unchanged */
     double vcap;                                                    /* v15: the X4 latch's vLimit, times the factor of the row an upper bound on its folded V (read only when rowF != NULL); 0.0 (memset) = none, bit for bit as before */

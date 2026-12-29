@@ -215,6 +215,7 @@ typedef struct {
     uint64_t x4g0;                      /* 1 at canonical start, actual attested parent g at a PLAY suffix */
     uint64_t x4seam[3];                 /* exact RT-attested x/v/a words; never reconstructed from a command */
     double parent_scale, parent_vlim;
+    double old_to;  /* as far as this they stay the ceiling after a lowering, in the numbers of the rows (tp3g_section.h) */
     int bridge_row; /* one-based index of the above-cap seam */
     double x4s, x4vlim;                 /* the applied scale (the latch's net) and the latch's vLimit (0 = none) */
     int moving;                         /* born as a moving replacement: runs as a coroutine */
@@ -1573,6 +1574,7 @@ static void job_next_frame(run_t *r, uint64_t sid, uint64_t g)      /* behind st
     r->row = j->rows[TP3P_RM(j->n - 1)];
     for (i = 0; i < (int)IN_KEEP; i++) r->se[i] -= TP3_S_FRAME;
     r->stop_x -= TP3_S_FRAME;
+    r->old_to -= TP3_S_FRAME;
     hjob.fr++;
     hjob.fq = UINT64_MAX;
     hjob.fc_sid[hjob.nfc & 3u] = sid;
@@ -4278,6 +4280,7 @@ static void run_reset(run_t *r)
     r->pool = pool; r->step_off = so; r->step_n = sn; r->bkey = bk; r->bx = bx; r->bv = bv; r->ba = ba; r->boff = bo; r->bn = bn;
     r->step_po = spo; r->bpo = bpo;
     r->win_seen = -1;
+    r->old_to = HUGE_VAL;
     r->hash = r->shash = 0xcbf29ce484222325ull;
     r->bhash = 0xcbf29ce484222325ull;   /* its own domain (keys only); bgap = 0 by the memset */
     r->bt_start = now_clk(CLOCK_MONOTONIC);
@@ -4815,7 +4818,7 @@ static int refold_copy(run_t *r, const run_t *o)
     r->entries = o->buffered && o->committed ? o->ent_pub : o->entries;
     r->refold = 1; r->comp_fr = r->open ? hjob.fr & 63u : 0u;
     r->x4on = 1; if (r->open) {         /* the open job goes on: what is out, what realtime has taken in, how far the rows are driven on */
-        r->later = o->later; r->block = o->block; memcpy(r->se, o->se, sizeof r->se); r->stop_x = o->se[rf.S % IN_KEEP];
+        r->later = o->later; r->block = o->block; memcpy(r->se, o->se, sizeof r->se); r->old_to = r->stop_x = o->se[rf.S % IN_KEEP];
         r->in_on = o->in_on; r->in_g = o->in_g; r->in_n = o->in_n; r->in_s = o->in_s; r->in_ms = o->in_ms; memcpy(r->hr, o->hr, sizeof r->hr);
         r->drive = open_row_after(&hjob.j, r->stop_x - chk_win_w(r->stop_x)) + 1;       /* not the old run's: it is about 70 steps further on, and a raised feed gets there before realtime has those rows */
     }
@@ -4996,6 +4999,7 @@ next_frame:
             in.bridge_row = r->bridge_row ? r->bridge_row - r->lo : 0;
             in.parent_scale = r->parent_scale;
             in.parent_vlim = r->parent_vlim;
+            in.old_to = r->old_to;
             memcpy(&in.x0, &r->x4seam[0], 8);
             memcpy(&in.v0, &r->x4seam[1], 8);
             memcpy(&in.a0, &r->x4seam[2], 8);
@@ -5022,8 +5026,9 @@ next_frame:
         memcpy(&r->x4seam[0], &r->bx[b], 8);
         memcpy(&r->x4seam[1], &r->bv[b], 8);
         memcpy(&r->x4seam[2], &r->ba[b], 8);
-        /* after a lowered feed the limits of before stay the physical ones, as at a feed change (refold_route) */
-        r->bridge_row = r->parent_scale > 0.0 && (r->parent_scale > r->x4s || (r->x4vlim > 0.0 && (r->parent_vlim == 0.0 || r->x4vlim < r->parent_vlim))) ? open_row_after(j, r->bx[b]) + 1 : 0;
+        /* after a lowered feed the limits of before stay the ceiling, as at a feed change (refold_route), where the row it goes on in still has them */
+        const int on = open_row_after(j, r->bx[b]);
+        r->bridge_row = r->parent_scale > 0.0 && (r->parent_scale > r->x4s || (r->x4vlim > 0.0 && (r->parent_vlim == 0.0 || r->x4vlim < r->parent_vlim))) && j->rows[TP3P_RM(on)].s0 < r->old_to ? on + 1 : 0;
         r->fr_due = r->gen_stop = r->fgen = 0;
         r->view = go_on = 1;
         goto next_frame;

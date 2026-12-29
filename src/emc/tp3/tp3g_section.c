@@ -1192,7 +1192,10 @@ static void sec_release(sec_grow_t *g, int d, int cnt)
         w->ceil.s1 = w->env.s1;
     }
 }
-/* After a lowered feed an appended row is like the start rows of such a run (tp3g_run_section): what the publication was allowed before stays its physical limit, the new feed is its target */
+/* Does a row that begins at s0 keep the ceiling of before a lowered feed? As far as the stored stop reaches the speed may still be on its way down; behind its end a motion that keeps the new one always exists, that stop is one.
+ * With the feed 0 everywhere: there is no motion behind the stop */
+static int old_ceiling(const tp3g_secin *in, double s0) { return in->ovr == 0.0 || s0 < in->old_to; }
+/* After a lowered feed an appended row is like the start rows of such a run (tp3g_run_section): what the publication was allowed before is its ceiling where old_ceiling says so, the new feed is its target */
 static void sec_row_bridge(const tp3g_secin *in, tp3g_secws *w, int k, int src, tp3g_row *fr)
 {
     const double R = tp3_rp_bound(in->rowR, src), vl = tp3_rp_slider(in->rowR, src, in->vcap), vl0 = tp3_rp_slider(in->rowR, src, in->parent_vlim);
@@ -1203,7 +1206,7 @@ static void sec_row_bridge(const tp3g_secin *in, tp3g_secws *w, int k, int src, 
     if (vl0 > 0.0 && vl0 < upper) upper = vl0;
     next = p33_vc(next, p33_res(TP3_V_MAX));
     w->target[(uint64_t)k & TP3G_RR_MASK] = w->target[((uint64_t)k & TP3G_RR_MASK) + TP3G_ROWRING_N] = next;
-    fr->V = upper;
+    if (old_ceiling(in, in->rows[src].s0)) fr->V = upper;
 }
 static int sec_grow_rebuild(sec_grow_t *g, int m, int d)
 {
@@ -1357,7 +1360,7 @@ int tp3g_run_section(const tp3g_secin *in, tp3g_secws *w, const tp3g_sink *sk, t
                 if (vl > 0.0 && next > vl) next = vl;
                 if (next > in->rows[i].V) next = in->rows[i].V;
                 w->target[RR_IDX(i, TP3G_RR_MASK)] = p33_vc(next, p33_d);                        /* the bridge's CURRENT authority is the construction target a few ulp below; the prior authority (table V below) is unchanged */
-                if (i < k) continue;
+                if (i < k || !old_ceiling(in, in->rows[i].s0)) continue;
                 /* The checked walk can only use room above this target
                  * until first contact. The physics table never exceeds the
                  * authoritative parent, either vLimit, or this row's V. */
