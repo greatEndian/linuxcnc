@@ -290,6 +290,7 @@ static _Atomic uint64_t ev_next, ev_drop;
 static _Atomic uint64_t tr_rel;                  /* trace rows the one consumer wrote and released (index of the last one); slots below tr_rel + 1 - MAX are free */
 static char outp[1024];
 int tp3_prod_prio;                      /* see tp3_prod.h */
+long long tp3_prod_override_ns;         /* see tp3_prod.h */
 static long long t_hb;
 static x1f_xcarry xcy;
 static uint64_t last_credit_report, last_credit_ack, last_credit_xe;
@@ -345,6 +346,7 @@ static struct { uint64_t sid, latch, next; unsigned n; } refold_rest;
 #define REFOLD_LEAST_NS 12000000LL      /* no try behind a batch with less time than this: a stock as small as that is still being built up */
 static long long pace_try, pace_batch;  /* ns: the largest time of the latest tries and of the latest ordinary batches, an eighth less with each one */
 static long long put_off_at;            /* since when newer values wait for more stock; 0 = none does */
+static long long took_at;               /* the begin of the last take-over */
 static void pace_note(long long *most, long long ns)
 {
     const long long less = *most - *most / 8;
@@ -5319,6 +5321,7 @@ static int refold_adopt(run_t *r)
     }
     n->refilled = 1;
     put_off_at = 0;
+    took_at = rf.t0;            /* when this value was the newest one */
     refold_cut = 1;
     adopted_sid = n->sid;
     spare->state = PRIVATE_ADOPTED;
@@ -5381,6 +5384,8 @@ static int refold_route(run_t *r, const uint64_t *w)
         return 1;
     }
     if (refold_rest.sid == r->sid && refold_rest.latch == latch && S < refold_rest.next) return 1;  /* back-off */
+    /* a dragged slider: every take-over throws calculated motion away, and nobody can use one every few ms. The first value acts at once, then the newest one when the period is over. 0 never comes here, a Pause and a Stop neither */
+    if (tp3_prod_override_ns && now_clk(CLOCK_MONOTONIC) - took_at < tp3_prod_override_ns) return 1;
     const incumbent_row *row = owned_row(r, S);        /* NULL on HEAD / LAND: a finished section takes the value at the next one */
     if (!row) {
         refold_say("refuse", __LINE__, r, w, 0.0, 0.0, 0, 0);

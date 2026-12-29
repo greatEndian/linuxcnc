@@ -5154,6 +5154,23 @@ int main(int argc, char **argv)
             atexit(run_report);
         }
     }
+    {   /* [TP3]OVERRIDE_PERIOD, in ms: a dragged slider gives the motion a new value at most this often, always the newest one; 0 = every value at once. Without the word: half of the cycle of the
+         * window, [DISPLAY]CYCLE_TIME (below 1 it is in seconds, from 1 on in ms; missing or no such value: 150 ms, as in the manual of LinuxCNC) */
+        const char *ini = getenv("INI_FILE_NAME");
+        char txt[64];
+        double p = 0.0, c;
+        if (ini && *ini && iniFindString(ini, "OVERRIDE_PERIOD", "TP3", txt, sizeof txt) == 0) {
+            if (iniFindDouble(ini, "OVERRIDE_PERIOD", "TP3", &p) != 0 || !(p >= 0.0 && p <= 1000.0)) {
+                fprintf(stderr, "tp3planner: [TP3]OVERRIDE_PERIOD = \"%s\" must be a time in ms, 0 to 1000\n", txt);
+                return 1;
+            }
+        } else if (ini && *ini) {
+            if (iniFindDouble(ini, "CYCLE_TIME", "DISPLAY", &c) != 0 || !(c >= 0.001)) c = 150.0;
+            p = fmin(0.5 * (c < 1.0 ? c * 1000.0 : c), 1000.0);
+        }
+        tp3_prod_override_ns = (long long)(p * 1e6);
+        tp3_log_note("tp3planner: [TP3]OVERRIDE_PERIOD: a changed override is taken over at most every %g ms\n", p);
+    }
     {   /* [TP3]POLE: creep (default) or refuse */
         const char *ini = getenv("INI_FILE_NAME");
         char txt[64];

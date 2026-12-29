@@ -116,6 +116,7 @@ typedef struct {
 enum tp3_product_role { TP3_ROLE_STANDARD, TP3_ROLE_D2, TP3_ROLE_E3 };
 void tp3_prod_select_role(enum tp3_product_role role, int exact_ns);
 extern int tp3_prod_prio;              /* realtime priority of the calculating thread, set before tp3_prod_init; 0 = a start script gives it */
+extern long long tp3_prod_override_ns; /* a changed override (feed, rapid, adaptive feed, velocity slider) is taken over at most this often, always the newest value; 0 = every one at once. Set before tp3_prod_init */
 int tp3_prod_init(int comp_id, void *shm, void *segc, const char *out, int nofeed);
 /* the planner thread hands over one accepted cell. chunk_prod = the chunk ring prod index AFTER the chunk was published (the happens-before the producer
  * checks before HEAD), ev_chunk = the event number of TP3P_EV_CHUNK_PUB. 0 = taken, -1 = a section is already in flight or done (the pilot is one section per run) */
