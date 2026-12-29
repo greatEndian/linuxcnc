@@ -4916,6 +4916,7 @@ static void *publog_writer(void *arg)
 
 int main(int argc, char **argv)
 {
+    if (argc == 1) tp3_log_start(0);    /* the plain run: the figures of the start go into the session's log */
     setvbuf(stderr, NULL, _IOLBF, 4096);        /* whole lines: planner and checker write into one file */
     {   /* -g = the private task-path producer for the declared exact-stop one-line section; -n (with -g) = the check-only mode: the row
          * files, no Seg-C write and no wait. Anything else is refused: no silent default. Without -g this planner is the C1 planner. */
@@ -4954,7 +4955,7 @@ int main(int argc, char **argv)
             x3_period_exact = exact_ns;         /* the L_max line names the source */
             x3_period_ns = exact_ns ? 333333u : pini && *pini && iniFindString(pini, "SERVO_PERIOD", "EMCMOT", txt, sizeof txt) == 0
                     && parse_u64_strict(txt, &pns) && pns < 1000000000u ? pns : 0u; tp3g_p17_period_ns = x3_period_ns;       /* whole value, integer ns; the same pinned servo period feeds the producer density check */
-            fprintf(stderr, "tp3planner: need gate lead: N_lead %llu entries (servo period %llu ns, lead cap %u; 0 = gate closed)\n",
+            tp3_log_note("tp3planner: need gate lead: N_lead %llu entries (servo period %llu ns, lead cap %u; 0 = gate closed)\n",
                     (unsigned long long)x3_nlead(), (unsigned long long)x3_period_ns, tp3_old_lead_limit(x3_period_ns, TP3_X1_RATE_DEFAULT));
             if (argc == 1 && !tp3_x4_credit_period(x3_period_ns)) {     /* the normal run */
                 fprintf(stderr, "tp3planner: [EMCMOT]SERVO_PERIOD = %s cannot be used: whole microseconds from 100000 to 2000000 ns, 62500 or 333333\n", pini && *pini && iniFindString(pini, "SERVO_PERIOD", "EMCMOT", txt, sizeof txt) == 0 ? txt : "(missing)");
@@ -5015,9 +5016,12 @@ int main(int argc, char **argv)
             }
             ax_on = (int)n;
         }
-        fprintf(stderr, "tp3planner: [TP3]AXIS_LIMITS %d: %s\n", ax_on,
-                !ax_on ? "one common limit along the path" : !tp3g_axis_able() ? "not used, this processor has no AVX2 and FMA: one common limit along the path" :
-                ax_on == 1 ? "where curves and corners set the speed, the limits of every single axis" : "the limits of every single axis wherever that is possible (for tests)");
+        if (ax_on && !tp3g_axis_able()) {
+            fprintf(stderr, "tp3planner: [TP3]AXIS_LIMITS %d: not used, this processor has no AVX2 and FMA: one common limit along the path\n", ax_on);
+        } else {
+            tp3_log_note("tp3planner: [TP3]AXIS_LIMITS %d: %s\n", ax_on, !ax_on ? "one common limit along the path" :
+                    ax_on == 1 ? "where curves and corners set the speed, the limits of every single axis" : "the limits of every single axis wherever that is possible (for tests)");
+        }
         if (ini && *ini && iniFindString(ini, "LINEAR_UNITS", "TRAJ", txt, sizeof txt) == 0) {      /* read as initraj.cc reads it: a name, or units for each mm */
             double per_mm = 0.0;
             if (strcasecmp(txt, "in") == 0 || strcasecmp(txt, "inch") == 0 || strcasecmp(txt, "imperial") == 0)
@@ -5043,7 +5047,7 @@ int main(int argc, char **argv)
             return 1;
         }
         ang_tol_deg = e;
-        fprintf(stderr, "tp3planner: angular tolerance %g deg%s\n", e,
+        tp3_log_note("tp3planner: angular tolerance %g deg%s\n", e,
                 e > 0.0 ? "" : " (no intentional angular rounding, numerical allowance 1e-9 deg)");
     }
     {   /* [TP3]BLEND_MAX_PARTS, at most this many regions per blend; absent or 0 = no cap. Refuse anything
@@ -5137,7 +5141,7 @@ int main(int argc, char **argv)
         }
         if (blend_shape != TP3_SHAPE_H5) {
             atexit(shape_report);
-            fprintf(stderr, "tp3planner: blends between two lines: %s (degree %s%s)\n", shape_name[blend_shape], blend_shape == TP3_SHAPE_Q5F ? "5" : "7, no jerk step at their ends",
+            tp3_log_note("tp3planner: blends between two lines: %s (degree %s%s)\n", shape_name[blend_shape], blend_shape == TP3_SHAPE_Q5F ? "5" : "7, no jerk step at their ends",
                     blend_shape == TP3_SHAPE_H7 ? "" : ", length along the blend 2, 2.25 or 2.5 half lengths, chosen per corner");
         }
     }
@@ -5150,7 +5154,7 @@ int main(int argc, char **argv)
             return 1;
         }
         pub_lmax = fmin(lm.L_max, 0.5 * TP3_S_PIECE);
-        fprintf(stderr, "tp3planner: L_max source=INI+tp3_axis_limits ini=%s planner_type=%d type_source=%s T_ns=%llu T_source=%s"
+        tp3_log_note("tp3planner: L_max source=INI+tp3_axis_limits ini=%s planner_type=%d type_source=%s T_ns=%llu T_source=%s"
                 " V=%.17g V_source=%s A=%.17g A_source=%s J=%.17g J_source=%s need=%.17g L_max=%.17g\n",
                 ini, lm.planner_type, lm.type_src, (unsigned long long)lm.T_ns, lm.T_src, lm.V, lm.V_src, lm.A, lm.A_src,
                 lm.J, lm.J_src, lm.need, lm.L_max);
@@ -5335,9 +5339,7 @@ int main(int argc, char **argv)
             return 1;
         }
     }
-    if (argc == 1) {
-        tp3_log_session(0);
-    }
+    tp3_log_switch();
     hal_ready(comp_id);
 
     tp3_intake_ring *in = &shm->intake;

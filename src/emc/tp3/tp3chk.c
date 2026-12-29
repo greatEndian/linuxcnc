@@ -65,6 +65,7 @@ static uint32_t cells_low;               /* how many cells of the job have a lim
 #define OD62_LOW_COUNT cells_low
 #define TP3CHK_EVAL_JOIN 1               /* the shared chunk endpoint evaluator and join judge of tp3chk_eval.h (also called by tp3planner.c) */
 #include "tp3chk_eval.h"
+#define TP3_AFFINITY_SAY(...) tp3_log_note(__VA_ARGS__)   /* one line of the cores on the terminal: the planner's */
 #include "tp3_nrt_affinity.h"
 #include "tp3_ovr.h"                     /* v15: tp3_ovr_mul, the exact downward product RD(F x s): the row cap, independently of the producer (nRT path: C11 fma) */
 #include "tp3_rprime.h"                  /* the shared pure arithmetic of the arc-blend |r'| feed cap: outward bound, exact product, downward quotient, exact speed decision */
@@ -4078,7 +4079,7 @@ static int sched_setup(int prio)
     sp.sched_priority = prio;
     if (sched_setscheduler(0, SCHED_FIFO, &sp) == 0) {
         sched_fifo = 1;
-        fprintf(stderr, "tp3chk: SCHED_FIFO %d on verified nRT CPU\n", prio);
+        tp3_log_note("tp3chk: SCHED_FIFO %d on verified nRT CPU\n", prio);
     } else {
         fprintf(stderr, "tp3chk: realtime priority %d refused (%s): enough for a simulation, its timing figures do not count\n", prio, strerror(errno));
     }
@@ -4215,9 +4216,7 @@ static int run_online(const char *statp, long cycle_us, int prio)
         hal_exit(comp);
         return 1;
     }
-    if (plain_start) {
-        tp3_log_session(1);
-    }
+    tp3_log_switch();
     hal_ready(comp);
     fprintf(stderr, "tp3chk: cycle %ld us, mutant %d\n", cycle_us, TP3CHK_MUT);
     if (od_r) od_warm();
@@ -4653,8 +4652,10 @@ int main(int argc, char **argv)
     if (!have_p) { fprintf(stderr, "tp3chk: -P us or --period-ns 333333 is required (the servo period of the run, no default): INVALID\n"); return 2; }
     if (cycle_us < 100 || cycle_us > 100000 || prio < 1 || prio > 98) { fprintf(stderr, "tp3chk: -c 100 .. 100000 us, -p 1 .. 98\n"); return 2; }
     if (od_cap > SIZE_MAX / record_bytes) return 2;
-    od_cap *= record_bytes; fprintf(stderr, "tp3chk: mode %s\n", dev_report_only ? "DEVELOPMENT (only an incomplete safe stop refuses)" : dev_mode ? "STRICT" : "STRICT, OLD RULES");
+    od_cap *= record_bytes;
     plain_start = !casep && !outp && !od_r;
+    if (plain_start) tp3_log_start(1);
+    tp3_log_note("tp3chk: mode %s\n", dev_report_only ? "DEVELOPMENT (only an incomplete safe stop refuses)" : dev_mode ? "STRICT" : "STRICT, OLD RULES");
     if (exact_period && (casep || outp || od_r) && (!outp || (!casep && !od_r))) {      /* online without -o and -R: the plain run, it writes nothing */
         fprintf(stderr, "tp3chk: exact-ns needs -o and an online -R capture\n");
         return 2;

@@ -2,6 +2,9 @@
 #ifndef TP3_NRT_AFFINITY_H
 #define TP3_NRT_AFFINITY_H
 
+#ifndef TP3_AFFINITY_SAY                 /* who includes this may send the line elsewhere than the terminal */
+#define TP3_AFFINITY_SAY(...) fprintf(stderr, __VA_ARGS__)
+#endif
 #include <errno.h>
 #include <sched.h>
 #include <stdio.h>
@@ -228,7 +231,7 @@ static inline int tp3_nrt_start_at(const char *root, const char *name,
     }
     cpu = role == TP3_NRT_GENERATOR ? p.generator : p.checker;
     if (tp3_nrt_pin(name, cpu)) return 1;
-    fprintf(stderr, "%s: nRT affinity verified CPU %d (RT CPU %d; generator CPU %d; checker CPU %d)\n",
+    TP3_AFFINITY_SAY("%s: nRT affinity verified CPU %d (RT CPU %d; generator CPU %d; checker CPU %d)\n",
             name, cpu, p.rt, p.generator, p.checker);
     if (p.best_effort)
         fprintf(stderr, "%s: TP3 CAUTION: unsupported two-core setup; nRT on unisolated CPU 0 with N=24 ms guard\n", name);

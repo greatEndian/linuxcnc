@@ -27,7 +27,7 @@ import linuxcnc
 
 NAMES = ("tp3planner", "tp3chk")
 SESSION = "session.txt"
-COUNTS = ("faults", "cycles-over-limit", "cycle-longest-ns", "x3-trig-abort", "cycle-limit-ns")     # pins of tp3mod; the last value stays when LinuxCNC is gone
+COUNTS = ("faults", "cycles-over-limit", "cycle-longest-ns", "aborts", "cycle-limit-ns")     # pins of tp3mod; the last value stays when LinuxCNC is gone
 SETUPS = {1: "a broken rule stops the program", 2: "a broken rule or a realtime cycle over its limit stops the program", 3: "development: broken rules are only reported"}
 FAULTS = {1: "a piece of the path was refused", 2: "the planner stopped", 3: "no checked continuation of the motion", 4: "a value on the path is not a number", 5: "a position is not a number",
           6: "planner, checker or realtime ended the program", 7: "a realtime cycle took longer than its limit"}
@@ -36,6 +36,8 @@ MOTION = re.compile(r"(?i)[XYZABCUVW]\s*[-+.\d#\[]")
 # messages for the developers: only in the list at the end of a log
 DETAIL = re.compile(r"^(#|\s|tp3\w*\.c:\d+ |[A-Z][A-Z0-9]*_[A-Z0-9_]+|tp3\w*: ([A-Z][A-Z0-9]*_[A-Z0-9_]+|-g|-G|need gate|legacy|L_max source|messages of|the zero point|"
                     r"starvation fallbacks|loop message|portion|nRT affinity|cycle \d|SCHED_FIFO|exit drain|the cell table|section sid|short lines:|blends between|joints of|angular tolerance|at most))")
+# figures that go into the logs as before and no longer onto LinuxCNC's own output (DETAIL above never reaches it either)
+FIGURES = re.compile(r"^tp3\w*: (job \d+: limits axis by axis|limits axis by axis|mode [A-Z]|\[TP3\]AXIS_LIMITS \d:)")
 REFUSAL = re.compile(r'^tp3chk: why rec \d+ .* at (\S+) part "(.*?)" L \S+ \(([^)]*)\) R \S+ \(([^)]*)\)')
 WORDS = (("c->J", "jerk along the path"), ("c->A", "acceleration along the path"), ("c->V", "speed along the path"), ("x4_vmax", "speed against the feed slider"))
 
@@ -197,7 +199,7 @@ class Program:
         self.least = None
         self.kind, self.many = None, 0
         self.first = first = dict(first)        # the counts before it started: a program can be refused at once
-        first["x3-trig-abort"] = value("tp3mod.x3-trig-abort")  # but every change of the mode counts as an operator's stop, also the one to automatic just before the start
+        first["aborts"] = value("tp3mod.aborts")  # but every change of the mode counts as an operator's stop, also the one to automatic just before the start
         self.over, self.stopped, self.off = 0.0, False, False
         self.last = dict(first)         # kept, for LinuxCNC may be gone when the log is closed
         self.seen = (s.feedrate, s.rapidrate, s.paused)
@@ -298,7 +300,7 @@ class Program:
     def ends(self, s=None):
         """at the first look after it (none: the next program runs already): how it ended, and which one it was"""
         self.over = time.time()
-        stops, now, sure = self.last["x3-trig-abort"] - self.first["x3-trig-abort"], None, False
+        stops, now, sure = self.last["aborts"] - self.first["aborts"], None, False
         if s is not None:
             self.off = s.task_state != linuxcnc.STATE_ON
             stops -= s.task_mode != linuxcnc.MODE_AUTO      # a change of the mode in the same moment is not its own
@@ -405,7 +407,7 @@ def main():
         """what planner and checker have said since the last look: counted, and shown when it is for the user"""
         new = session.lines() if logs else []
         for l in new:
-            if not DETAIL.match(l):
+            if not DETAIL.match(l) and not FIGURES.match(l):
                 say(plain(l))
             c["reports"] += l.startswith("tp3chk: REPORT")
             c["refusals"] += l.startswith("tp3chk: why rec")

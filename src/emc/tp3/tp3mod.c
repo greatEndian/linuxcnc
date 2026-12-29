@@ -104,6 +104,13 @@ static int x3_test = 0;
 RTAPI_MP_INT(x3_test, "X3 test hook pins x3-trig, x3-gen-bump, x3-corrupt: 1 = created, 0 = none (default)");
 static int x3_pretick = 1;              /* S0 (2a fix 6): the same-cycle fault predicate before the X3 tick; 0 = off, only for the TRIG control (2b s.4 TRIG) */
 RTAPI_MP_INT(x3_pretick, "S0 same-cycle executor-fault predicate before the X3 tick (x3_drive = 1): 1 = on (default), 0 = off (the TRIG control only)");
+/* HAL pins. Without diag only those a user needs are made and written (and joint-rows, joint-type, joint.N.*, which the planner reads):
+ *   cycle-ns exec-ns cycle-longest-ns cycles-over-limit cycle-limit-ns cycle-limit-stops   realtime
+ *   state          0 idle, 1 running, 2 holding, 3 waiting for the planner, 4 stopping, 5 fault, 6 standing although the path ahead is known
+ *   waiting-planner late-stops aborts faults fault-why sync-err
+ * diag=1 adds every diagnostic pin (test benches); nothing in realtime reads one back */
+static int diag;
+RTAPI_MP_INT(diag, "1 = every diagnostic pin, 0 = only the pins a user needs (default)");
 static tp3_x3 x3s;
 _Static_assert(TP3_X3_ST_PLAY == TP3_X1_X3_PLAY, "the X1 intake diagnostics read X3's PLAY state");
 /* the motion flag sits INSIDE the head / tail split-read markers of emcmot_status_t and in the padding behind enables_queued (no offset moves) */
@@ -550,6 +557,7 @@ typedef struct { hal_sint_t joint_rows, joint_type, cycle_ns, exec_ns, pre_ns, x
                  hal_real_t joint_lim[3][KINS_SHOWN];             /* speed, acceleration, jerk of the joints the planner looks at */
                  hal_sint_t cycle_limit, cycles_over, cycle_longest;      /* cycle_limit */
                  hal_bool_t cycle_stops;
+                 hal_sint_t state, late_stops, aborts;          /* made with and without diag */
                  hal_real_t horizon, sync_err, stop_dist, travel_end,
                  stall_room,              /* room ahead (machine units) at the latest counted tick */
                  fb_hits; } tp3_pins;   /* fb_hits: tp3_work.fb_hits, the cumulative count */
@@ -2270,7 +2278,7 @@ int tpRunCycle(TP_STRUCT * tp, long period)
         rev_ratio = fabs(mot_status->spindle_status[rs->spindle].spindleSpeedIn) * rs->per;
         if (!tp3_isfinite(rev_ratio)) rev_ratio = 0.0;       /* a measured speed that is no number: the tool stands */
     }
-    if (x1_enable) {                            /* X1 test hook: a rising edge of x1-epoch-bump starts a new epoch at the next tick */
+    if (x1_enable && diag) {                    /* X1 test hook: a rising edge of x1-epoch-bump starts a new epoch at the next tick */
         int bump = hal_get_bool(x1p->bump) ? 1 : 0;
         if (bump && !x1_bump_last) {
             if (x3_drive) {                     /* with the drive the executor is never reset from a hook; the edge is only counted (no pin, no print) */
@@ -2590,6 +2598,7 @@ int tpRunCycle(TP_STRUCT * tp, long period)
             tp3_x1_tick(&x1, ex.epoch, x1_b, ex.x.s, ex.nlook);
         }
         t_xb1 = rtapi_get_time();               /* end of the X block */
+        if (diag) {
         TP3_PIN_SET(x1p->checked, (rtapi_s32)x1.cnt.checked);
         TP3_PIN_SET(x1p->legal, (rtapi_s32)x1.cnt.legal);
         TP3_PIN_SET(x1p->refused, (rtapi_s32)x1.cnt.refused);
@@ -2679,6 +2688,7 @@ int tpRunCycle(TP_STRUCT * tp, long period)
             TP3_PIN_SET(x3pp->jr_seen, (rtapi_s32)(x3s.jr_n & 0x7fffffffu));   /* the judge refusal counters */
             TP3_PIN_SET(x3pp->jr_unk, (rtapi_s32)(x3s.jr_unk & 0x7fffffffu));
         }
+        }
     }
     if (x3_drive) {                             /* X3Ki (iv): the glue is the ONLY writer of `ex` for the drive (scan S-1); x3_drive = 1 needs x3_enable, so X1, X2 and X3 ticked above */
         x3_drive_glue();
@@ -2704,7 +2714,7 @@ int tpRunCycle(TP_STRUCT * tp, long period)
     if (x3_drive) {
         x3_xv_monitor();                        /* C15: X - V of this tick into x3-xv-max's epoch maximum */
     }
-    if (x3_enable) {                            /* C15 / K4 (START gate): the 43 new pins, once per cycle, after the executor tick (they carry its counters), O(1) + 32 stores; 0 / V = 0 in the shadow stage */
+    if (x3_enable && diag) {                    /* C15 / K4 (START gate): the 43 new pins, once per cycle, after the executor tick (they carry its counters), O(1) + 32 stores; 0 / V = 0 in the shadow stage */
         int k;
         hal_set_real(x3pp->xv_max, xv_max);
         hal_set_real(x3pp->span_v, tp3_x3_span(&x3s));
@@ -2902,105 +2912,111 @@ int tpRunCycle(TP_STRUCT * tp, long period)
     if (x1_enable) out_watch(tp, &d1, period);
     update_status(tp, &d1, have_piece, s1);
     if (pins) {
-        long long t_cycle1;                     /* the ONE final clock read of the tick: cycle-ns and post-ns both take it (post-ns adds no clock read) */
-        t_cycle1 = rtapi_get_time();
-        TP3_PIN_SET(pins->cycle_ns, (rtapi_s32)(t_cycle1 - t_cycle0));
-        cycle_limit(t_cycle1 - t_cycle0);
+        /* what a user needs; written with and without diag */
+        const int waiting = ex.st == TP3_STARVED && iseq_done < iseq_next;
         TP3_PIN_SET(pins->exec_ns, (rtapi_s32)(t_exec1 - t_exec0));
-        /* the cycle split, diagnostic only (read by no logic): pre-ns + xblock-ns + exec-ns + post-ns <= cycle-ns (the rest is the glue between the blocks); x1-ns <= xblock-ns; commit-ns <= x1-ns */
-        TP3_PIN_SET(pins->pre_ns, diag_ns32(t_xb0 - t_cycle0));
-        TP3_PIN_SET(pins->xblock_ns, diag_ns32(t_xb1 - t_xb0));
-        TP3_PIN_SET(pins->x1_ns, diag_ns32(tp3_x1_diag_tick_ns));
-        TP3_PIN_SET(pins->commit_ns, diag_ns32(tp3_x1_diag_commit_ns));
-        TP3_PIN_SET(pins->post_ns, diag_ns32(t_cycle1 - t_exec1));
-        TP3_PIN_SET(pins->nlook, ex.nlook);
-        TP3_PIN_SET(pins->npieces, ex.npc);
-        TP3_PIN_SET(pins->checks, (rtapi_s32)(tp3_work.checks - w0.checks));
-        TP3_PIN_SET(pins->events, (rtapi_s32)(tp3_work.events - w0.events));
-        TP3_PIN_SET(pins->fixed, (rtapi_s32)(tp3_work.fixed - w0.fixed));
-        TP3_PIN_SET(pins->cands, (rtapi_s32)(tp3_work.cands - w0.cands));
-        TP3_PIN_SET(pins->bridges, (rtapi_s32)(tp3_work.bridges - w0.bridges));
-        TP3_PIN_SET(pins->roots, (rtapi_s32)(tp3_work.roots - w0.roots));
-        TP3_PIN_SET(pins->units, (rtapi_s32)(tp3_work.units - w0.units));
-        TP3_PIN_SET(pins->budget_out, (rtapi_s32)(tp3_work.budget_out - w0.budget_out));
-        TP3_PIN_SET(pins->hb_age, (rtapi_s32)(ex.hb_age < 0x7fffffffu ? ex.hb_age : 0x7fffffffu));   /* T11 */
-        hal_set_real(pins->horizon, ex.nlook > 0 ? ex.prev_s1 - ex.x.s : 0.0);   /* T11: room to the horizon end */
-        hal_set_real(pins->sync_err, ex.sync_err);                               /* T12: RT's own sync error */
-        {   /* T11: room the verified stop needs and where travel must end, forward run (-1: not available).
-             * Not while a tap runs: the executor waits at rest on the tap's start and the governor holds no
-             * continuation for the tap, whose own bound is tp3_tap.c's (a stop within its allowed overrun) */
-            double se;
-            int fwd = ex.dir > 0 && ex.nlook > 0 && tap_st == TP3_TAP_IDLE;
-            hal_set_real(pins->stop_dist, fwd && tp3_gov_stop_end(&ex.gov, ex.x, &se) ? se - ex.x.s : -1.0);
-            hal_set_real(pins->travel_end, fwd ? ex.travel_end - ex.x.s : -1.0);
-            TP3_PIN_SET(pins->gate, ex.gate);
-        }
-        TP3_PIN_SET(pins->tap_state, (rtapi_s32)tap_st);
-        TP3_PIN_SET(pins->sync_phase, (rtapi_s32)ex.sync_phase);
-        TP3_PIN_SET(pins->sync_follow, (rtapi_s32)ex.sync_follow);
-        TP3_PIN_SET(pins->cfg_epoch, (rtapi_s32)cfg_epoch);
-        TP3_PIN_SET(pins->cfg_pending, (rtapi_s32)cfg_pending);
-        TP3_PIN_SET(pins->stop_inputs, (rtapi_s32)((in.pause ? 1 : 0) | (in.abort ? 2 : 0)
-                                                    | (ex.epoch != epoch_before ? 4 : 0)));
+        TP3_PIN_SET(pins->state, (rtapi_s32)tp3_exec_shown_state(&ex));
+        TP3_PIN_SET(pins->waiting_planner, (rtapi_s32)waiting);
+        TP3_PIN_SET(pins->late_stops, (rtapi_s32)x2s.cnt[TP3_X2_C_LATE_EVENTS]);
+        TP3_PIN_SET(pins->aborts, (rtapi_s32)x3s.cnt[TP3_X3_C_TRIG_ABORT]);
         TP3_PIN_SET(pins->faults, (rtapi_s32)ex.faults);
-        TP3_PIN_SET(pins->lost, (rtapi_s32)ex.lost);
-        TP3_PIN_SET(pins->rejects, (rtapi_s32)ex.rejects);
-        TP3_PIN_SET(pins->reserve_miss, (rtapi_s32)tp3_work.reserve_miss);
-        hal_set_real(pins->fb_hits, (double)tp3_work.fb_hits);
-        TP3_PIN_SET(pins->sync_input_errors, (rtapi_s32)ex.sync_input_errors);
-        TP3_PIN_SET(pins->sync_overruns, (rtapi_s32)ex.overrun_ticks);
-        {   /* C6 (E6-07): what the executor is doing, and why it stopped */
-            int waiting = ex.st == TP3_STARVED && iseq_done < iseq_next;
-            /* at the start of an epoch the executor stands at s = 0 while X3 has verified no cover yet (V = 0.0: the START gate, not missing chunks). At 125 us the chunk
-             * adoption empties the ring on such a tick and was counted as starved. Not counted. Once V > 0 or the path has moved (s > 0), a STARVED tick counts as before */
-            /* the same at the exact stop between two sections of a program (a G0 then a G1). The stream stands in X3 REST with reason END: the axes are at rest on the planned end of
-             * the section just played and no stored stop is due; the next section's stream has not started. Either that rest still holds its exact-LAND latch (the next stream epoch is not open yet) or the
-             * next stream epoch is open and has no verified cover (V = 0.0; the resume flush keeps REST). Not counted. Every other REST reason, a moving or governed tick, and REST / END with V > 0 and no
-             * latch count as before */
-            /* the START tick of a stream is not counted. X3 hands the executor HOLD at the stream's declared start (v = a = +0.0) while the WAIT hold is already off, so the executor's at-rest rule reads
-             * STARVED when the chunk ring is already empty. The play begins on the next tick. started_now is set for exactly one tick; every other HOLD (internal stop, REST) counts as before */
-            /* one REST case named above no longer counts, the operator stop. X3 REST with reason HOLD or PAUSE is the planned stop the operator ordered: the axes are at rest at rest_x and no stored stop is due. The reason
-             * stands after the release until the fresh stream starts, while V still covers the old stream, so V is not tested. Every other reason (ABORT, LATE, REFUSE, FAULT, HB, STALE) still counts */
-            /* the third rest of the same family (tp3_x3.c recoverable_rest): reason END of a verified stop without LAND (feed scale 0, or the end of what is known of an open job), where V > 0. The clause below is its END part;
-             * any other END with V > 0 and no LAND latch still counts */
-            if (waiting && !(ex.span_on && ex.span_v == 0.0 && ex.x.s == 0.0)
-                    && !(ex.stream_drive && x3s.st == TP3_X3_ST_REST && x3s.rest_reason == TP3_X3_RS_END
-                         && (ex.span_v == 0.0 || (x3s.rest_seq != 0u && x3s.land_rest_seq == x3s.rest_seq && x3s.land_xe == x3s.xe)))
-                    && !(ex.stream_drive && ex.stream_rest && x3s.st == TP3_X3_ST_REST
-                         && (x3s.rest_reason == TP3_X3_RS_HOLD || x3s.rest_reason == TP3_X3_RS_PAUSE
-                             || (x3s.rest_reason == TP3_X3_RS_END && x3s.lat_end && x3s.lat_valid && !x3s.lat_bad
-                                 && x3s.lat_slot == &x3s.lat_copy && !(x3s.lat_copy.m.flags & TP3_X1_F_LAND))))
-                    && !(ex.stream_drive && ex.stream_rest && x3s.st == TP3_X3_ST_PLAY && x3s.started_now)
-                    && starved_ticks < 0x7fffffffu) starved_ticks++;
-            TP3_PIN_SET(pins->exec_state, (rtapi_s32)tp3_exec_shown_state(&ex));   /* the only place state 6 exists; waiting and starved_ticks above use ex.st */
-            TP3_PIN_SET(pins->stall_ticks, (rtapi_s32)ex.stall_ticks);
-            TP3_PIN_SET(pins->stalls, (rtapi_s32)(ex.stalls & 0x7fffffffu));
-            TP3_PIN_SET(pins->sync_overflow, (rtapi_s32)(sync_overflow & 0x7fffffffu));   /* invariant breaks of the synced-output dispatch, both 0 in a healthy run */
-            TP3_PIN_SET(pins->sync_lost, (rtapi_s32)(sync_lost & 0x7fffffffu));
-            hal_set_real(pins->stall_room, ex.stall_room);
-            TP3_PIN_SET(pins->waiting_planner, (rtapi_s32)waiting);
-            TP3_PIN_SET(pins->starved_ticks, (rtapi_s32)starved_ticks);
-            TP3_PIN_SET(pins->last_reject, (rtapi_s32)ex.reject_latched);
-            TP3_PIN_SET(pins->fault_why, (rtapi_s32)ex.fault_why);
-            TP3_PIN_SET(pins->epoch, (rtapi_s32)(ex.epoch & 0x7fffffffu));
-            TP3_PIN_SET(pins->chunk_seq, (rtapi_s32)(ex.next_seq & 0x7fffffffu));
-        }
-        {   /* (readout only): Seg-I words of the epoch shown on tp3mod.epoch (every epoch change is published before this block) and motion's flag word; nothing reads these pins back */
-            uint64_t sb;
-            memcpy(&sb, &segi->s_base, sizeof sb);
-            TP3_PIN_SET(pins->s_base_hi, (rtapi_u32)(sb >> 32));
-            TP3_PIN_SET(pins->s_base_lo, (rtapi_u32)(sb & 0xffffffffu));
-            TP3_PIN_SET(pins->end_iseq, (rtapi_s32)(atomic_load_explicit(&segi->end_iseq, memory_order_relaxed) & 0x7fffffffu));
-            TP3_PIN_SET(pins->hold_flags, mot_status ? (rtapi_s32)mot_status->feed_hold_flags : -1);
-            readout_seq = (readout_seq + 1u) & 0x7fffffffu;
-            hal_set_si32(pins->readout_seq, (rtapi_s32)readout_seq);
-        }
+        TP3_PIN_SET(pins->fault_why, (rtapi_s32)ex.fault_why);
+        TP3_PIN_SET(pins->sync_err, ex.sync_err);                               /* T12: RT's own sync error */
+        if (diag) {
+            TP3_PIN_SET(pins->pre_ns, diag_ns32(t_xb0 - t_cycle0));
+            TP3_PIN_SET(pins->xblock_ns, diag_ns32(t_xb1 - t_xb0));
+            TP3_PIN_SET(pins->x1_ns, diag_ns32(tp3_x1_diag_tick_ns));
+            TP3_PIN_SET(pins->commit_ns, diag_ns32(tp3_x1_diag_commit_ns));
+            TP3_PIN_SET(pins->nlook, ex.nlook);
+            TP3_PIN_SET(pins->npieces, ex.npc);
+            TP3_PIN_SET(pins->checks, (rtapi_s32)(tp3_work.checks - w0.checks));
+            TP3_PIN_SET(pins->events, (rtapi_s32)(tp3_work.events - w0.events));
+            TP3_PIN_SET(pins->fixed, (rtapi_s32)(tp3_work.fixed - w0.fixed));
+            TP3_PIN_SET(pins->cands, (rtapi_s32)(tp3_work.cands - w0.cands));
+            TP3_PIN_SET(pins->bridges, (rtapi_s32)(tp3_work.bridges - w0.bridges));
+            TP3_PIN_SET(pins->roots, (rtapi_s32)(tp3_work.roots - w0.roots));
+            TP3_PIN_SET(pins->units, (rtapi_s32)(tp3_work.units - w0.units));
+            TP3_PIN_SET(pins->budget_out, (rtapi_s32)(tp3_work.budget_out - w0.budget_out));
+            TP3_PIN_SET(pins->hb_age, (rtapi_s32)(ex.hb_age < 0x7fffffffu ? ex.hb_age : 0x7fffffffu));   /* T11 */
+            hal_set_real(pins->horizon, ex.nlook > 0 ? ex.prev_s1 - ex.x.s : 0.0);   /* T11: room to the horizon end */
+            {   /* T11: room the verified stop needs and where travel must end, forward run (-1: not available).
+                 * Not while a tap runs: the executor waits at rest on the tap's start and the governor holds no
+                 * continuation for the tap, whose own bound is tp3_tap.c's (a stop within its allowed overrun) */
+                double se;
+                int fwd = ex.dir > 0 && ex.nlook > 0 && tap_st == TP3_TAP_IDLE;
+                hal_set_real(pins->stop_dist, fwd && tp3_gov_stop_end(&ex.gov, ex.x, &se) ? se - ex.x.s : -1.0);
+                hal_set_real(pins->travel_end, fwd ? ex.travel_end - ex.x.s : -1.0);
+                TP3_PIN_SET(pins->gate, ex.gate);
+            }
+            TP3_PIN_SET(pins->tap_state, (rtapi_s32)tap_st);
+            TP3_PIN_SET(pins->sync_phase, (rtapi_s32)ex.sync_phase);
+            TP3_PIN_SET(pins->sync_follow, (rtapi_s32)ex.sync_follow);
+            TP3_PIN_SET(pins->cfg_epoch, (rtapi_s32)cfg_epoch);
+            TP3_PIN_SET(pins->cfg_pending, (rtapi_s32)cfg_pending);
+            TP3_PIN_SET(pins->stop_inputs, (rtapi_s32)((in.pause ? 1 : 0) | (in.abort ? 2 : 0)
+                                                        | (ex.epoch != epoch_before ? 4 : 0)));
+            TP3_PIN_SET(pins->lost, (rtapi_s32)ex.lost);
+            TP3_PIN_SET(pins->rejects, (rtapi_s32)ex.rejects);
+            TP3_PIN_SET(pins->reserve_miss, (rtapi_s32)tp3_work.reserve_miss);
+            hal_set_real(pins->fb_hits, (double)tp3_work.fb_hits);
+            TP3_PIN_SET(pins->sync_input_errors, (rtapi_s32)ex.sync_input_errors);
+            TP3_PIN_SET(pins->sync_overruns, (rtapi_s32)ex.overrun_ticks);
+            {   /* C6 (E6-07): what the executor is doing, and why it stopped */
+                /* at the start of an epoch the executor stands at s = 0 while X3 has verified no cover yet (V = 0.0: the START gate, not missing chunks). At 125 us the chunk
+                 * adoption empties the ring on such a tick and was counted as starved. Not counted. Once V > 0 or the path has moved (s > 0), a STARVED tick counts as before */
+                /* the same at the exact stop between two sections of a program (a G0 then a G1). The stream stands in X3 REST with reason END: the axes are at rest on the planned end of
+                 * the section just played and no stored stop is due; the next section's stream has not started. Either that rest still holds its exact-LAND latch (the next stream epoch is not open yet) or the
+                 * next stream epoch is open and has no verified cover (V = 0.0; the resume flush keeps REST). Not counted. Every other REST reason, a moving or governed tick, and REST / END with V > 0 and no
+                 * latch count as before */
+                /* the START tick of a stream is not counted. X3 hands the executor HOLD at the stream's declared start (v = a = +0.0) while the WAIT hold is already off, so the executor's at-rest rule reads
+                 * STARVED when the chunk ring is already empty. The play begins on the next tick. started_now is set for exactly one tick; every other HOLD (internal stop, REST) counts as before */
+                /* one REST case named above no longer counts, the operator stop. X3 REST with reason HOLD or PAUSE is the planned stop the operator ordered: the axes are at rest at rest_x and no stored stop is due. The reason
+                 * stands after the release until the fresh stream starts, while V still covers the old stream, so V is not tested. Every other reason (ABORT, LATE, REFUSE, FAULT, HB, STALE) still counts */
+                /* the third rest of the same family (tp3_x3.c recoverable_rest): reason END of a verified stop without LAND (feed scale 0, or the end of what is known of an open job), where V > 0. The clause below is its END part;
+                 * any other END with V > 0 and no LAND latch still counts */
+                if (waiting && !(ex.span_on && ex.span_v == 0.0 && ex.x.s == 0.0)
+                        && !(ex.stream_drive && x3s.st == TP3_X3_ST_REST && x3s.rest_reason == TP3_X3_RS_END
+                             && (ex.span_v == 0.0 || (x3s.rest_seq != 0u && x3s.land_rest_seq == x3s.rest_seq && x3s.land_xe == x3s.xe)))
+                        && !(ex.stream_drive && ex.stream_rest && x3s.st == TP3_X3_ST_REST
+                             && (x3s.rest_reason == TP3_X3_RS_HOLD || x3s.rest_reason == TP3_X3_RS_PAUSE
+                                 || (x3s.rest_reason == TP3_X3_RS_END && x3s.lat_end && x3s.lat_valid && !x3s.lat_bad
+                                     && x3s.lat_slot == &x3s.lat_copy && !(x3s.lat_copy.m.flags & TP3_X1_F_LAND))))
+                        && !(ex.stream_drive && ex.stream_rest && x3s.st == TP3_X3_ST_PLAY && x3s.started_now)
+                        && starved_ticks < 0x7fffffffu) starved_ticks++;
+                TP3_PIN_SET(pins->exec_state, (rtapi_s32)tp3_exec_shown_state(&ex));   /* the only place state 6 exists; waiting and starved_ticks above use ex.st */
+                TP3_PIN_SET(pins->stall_ticks, (rtapi_s32)ex.stall_ticks);
+                TP3_PIN_SET(pins->stalls, (rtapi_s32)(ex.stalls & 0x7fffffffu));
+                TP3_PIN_SET(pins->sync_overflow, (rtapi_s32)(sync_overflow & 0x7fffffffu));   /* invariant breaks of the synced-output dispatch, both 0 in a healthy run */
+                TP3_PIN_SET(pins->sync_lost, (rtapi_s32)(sync_lost & 0x7fffffffu));
+                hal_set_real(pins->stall_room, ex.stall_room);
+                TP3_PIN_SET(pins->starved_ticks, (rtapi_s32)starved_ticks);
+                TP3_PIN_SET(pins->last_reject, (rtapi_s32)ex.reject_latched);
+                TP3_PIN_SET(pins->epoch, (rtapi_s32)(ex.epoch & 0x7fffffffu));
+                TP3_PIN_SET(pins->chunk_seq, (rtapi_s32)(ex.next_seq & 0x7fffffffu));
+            }
+            {   /* (readout only): Seg-I words of the epoch shown on tp3mod.epoch (every epoch change is published before this block) and motion's flag word; nothing reads these pins back */
+                uint64_t sb;
+                memcpy(&sb, &segi->s_base, sizeof sb);
+                TP3_PIN_SET(pins->s_base_hi, (rtapi_u32)(sb >> 32));
+                TP3_PIN_SET(pins->s_base_lo, (rtapi_u32)(sb & 0xffffffffu));
+                TP3_PIN_SET(pins->end_iseq, (rtapi_s32)(atomic_load_explicit(&segi->end_iseq, memory_order_relaxed) & 0x7fffffffu));
+                TP3_PIN_SET(pins->hold_flags, mot_status ? (rtapi_s32)mot_status->feed_hold_flags : -1);
+                readout_seq = (readout_seq + 1u) & 0x7fffffffu;
+                hal_set_si32(pins->readout_seq, (rtapi_s32)readout_seq);
+            }
+                }
     }
     if (tap.state != TP3_TAP_IDLE) {
         mot_status->current_vel = fabs(tap.v);
         mot_status->current_acc = tap.a;
         mot_status->distance_to_go = tap.state == TP3_TAP_IN ? fmax(0.0, tap.L - tap.u)
             : tap.state == TP3_TAP_OUT ? fmax(0.0, tap.u) : 0.0;
+    }
+    if (pins) {                                 /* LAST in the cycle: cycle-ns holds everything tp3 did in it, the pins too */
+        const long long t_cycle1 = rtapi_get_time();
+        cycle_limit(t_cycle1 - t_cycle0);
+        TP3_PIN_SET(pins->cycle_ns, (rtapi_s32)(t_cycle1 - t_cycle0));
+        if (diag) TP3_PIN_SET(pins->post_ns, diag_ns32(t_cycle1 - t_exec1));
     }
     return 0;
 }
@@ -3712,63 +3728,67 @@ int rtapi_app_main(void)
     }
     segsrt = tp3_seg_s_rt_of(segs);
     pins = hal_malloc(sizeof(*pins));
-    if (!pins || kins_pins(tp3mod_id) || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->cycle_ns, 0, "tp3mod.cycle-ns")
+    if (!pins || kins_pins(tp3mod_id)
+            || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->cycle_ns, 0, "tp3mod.cycle-ns")
             || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->exec_ns, 0, "tp3mod.exec-ns")
             || hal_pin_new_si32(tp3mod_id, HAL_IN, &pins->cycle_limit, 0, "tp3mod.cycle-limit-ns")
             || hal_pin_new_bool(tp3mod_id, HAL_IN, &pins->cycle_stops, 0, "tp3mod.cycle-limit-stops")
             || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->cycles_over, 0, "tp3mod.cycles-over-limit")
             || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->cycle_longest, 0, "tp3mod.cycle-longest-ns")
-            || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->pre_ns, 0, "tp3mod.pre-ns")         /* diagnostic-only cycle split */
-            || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->xblock_ns, 0, "tp3mod.xblock-ns")
-            || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->x1_ns, 0, "tp3mod.x1-ns")
-            || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->commit_ns, 0, "tp3mod.commit-ns")
-            || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->post_ns, 0, "tp3mod.post-ns")
-            || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->nlook, 0, "tp3mod.nlook")
-            || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->npieces, 0, "tp3mod.npieces")
-            || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->checks, 0, "tp3mod.checks")
-            || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->events, 0, "tp3mod.events")
-            || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->fixed, 0, "tp3mod.fixed")
-            || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->cands, 0, "tp3mod.cands")
-            || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->bridges, 0, "tp3mod.bridges")
-            || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->roots, 0, "tp3mod.roots")
-            || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->units, 0, "tp3mod.units")
-            || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->budget_out, 0, "tp3mod.budget-out")
-            || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->hb_age, 0, "tp3mod.hb-age")
-            || hal_pin_new_real(tp3mod_id, HAL_OUT, &pins->horizon, 0.0, "tp3mod.horizon")
             || hal_pin_new_real(tp3mod_id, HAL_OUT, &pins->sync_err, 0.0, "tp3mod.sync-err")
-            || hal_pin_new_real(tp3mod_id, HAL_OUT, &pins->stop_dist, 0.0, "tp3mod.stop-dist")
-            || hal_pin_new_real(tp3mod_id, HAL_OUT, &pins->travel_end, 0.0, "tp3mod.travel-end")
-            || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->gate, 0, "tp3mod.gate")
             || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->faults, 0, "tp3mod.faults")
-            || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->lost, 0, "tp3mod.lost-continuation")
-            || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->exec_state, 0, "tp3mod.exec-state")
             || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->waiting_planner, 0, "tp3mod.waiting-planner")
-            || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->starved_ticks, 0, "tp3mod.starved-ticks")
-            || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->last_reject, 0, "tp3mod.last-reject")
             || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->fault_why, 0, "tp3mod.fault-why")
-            || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->epoch, 0, "tp3mod.epoch")
-            || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->chunk_seq, 0, "tp3mod.chunk-seq")
-            || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->rejects, 0, "tp3mod.rejects")
-            || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->reserve_miss, 0, "tp3mod.reserve-miss")
-            || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->sync_input_errors, 0, "tp3mod.sync-input-errors")
-            || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->sync_overruns, 0, "tp3mod.sync-overruns")
-            || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->tap_state, 0, "tp3mod.tap-state")
-            || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->sync_phase, 0, "tp3mod.sync-phase")
-            || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->sync_follow, 0, "tp3mod.sync-follow")
-            || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->stop_inputs, 0, "tp3mod.stop-inputs")
-            || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->cfg_epoch, 0, "tp3mod.cfg-epoch")
-            || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->cfg_pending, 0, "tp3mod.cfg-pending")
-            || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->stall_ticks, 0, "tp3mod.stall-ticks")
-            || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->stalls, 0, "tp3mod.stalls")
-            || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->sync_overflow, 0, "tp3mod.sync-overflow")
-            || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->sync_lost, 0, "tp3mod.sync-lost")
-            || hal_pin_new_real(tp3mod_id, HAL_OUT, &pins->stall_room, 0.0, "tp3mod.stall-room")
-            || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->hold_flags, 0, "tp3mod.feed-hold-flags")    /* (readout only) */
-            || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->end_iseq, 0, "tp3mod.end-iseq")
-            || hal_pin_new_ui32(tp3mod_id, HAL_OUT, &pins->s_base_hi, 0, "tp3mod.s-base-hi")
-            || hal_pin_new_ui32(tp3mod_id, HAL_OUT, &pins->s_base_lo, 0, "tp3mod.s-base-lo")
-            || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->readout_seq, 0, "tp3mod.readout-seq")
-            || hal_pin_new_real(tp3mod_id, HAL_OUT, &pins->fb_hits, 0.0, "tp3mod.fb-hits")) {
+            || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->state, 0, "tp3mod.state")
+            || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->late_stops, 0, "tp3mod.late-stops")
+            || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->aborts, 0, "tp3mod.aborts")
+            || (diag && (hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->pre_ns, 0, "tp3mod.pre-ns")
+                    || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->xblock_ns, 0, "tp3mod.xblock-ns")
+                    || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->x1_ns, 0, "tp3mod.x1-ns")
+                    || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->commit_ns, 0, "tp3mod.commit-ns")
+                    || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->post_ns, 0, "tp3mod.post-ns")
+                    || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->nlook, 0, "tp3mod.nlook")
+                    || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->npieces, 0, "tp3mod.npieces")
+                    || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->checks, 0, "tp3mod.checks")
+                    || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->events, 0, "tp3mod.events")
+                    || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->fixed, 0, "tp3mod.fixed")
+                    || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->cands, 0, "tp3mod.cands")
+                    || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->bridges, 0, "tp3mod.bridges")
+                    || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->roots, 0, "tp3mod.roots")
+                    || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->units, 0, "tp3mod.units")
+                    || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->budget_out, 0, "tp3mod.budget-out")
+                    || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->hb_age, 0, "tp3mod.hb-age")
+                    || hal_pin_new_real(tp3mod_id, HAL_OUT, &pins->horizon, 0.0, "tp3mod.horizon")
+                    || hal_pin_new_real(tp3mod_id, HAL_OUT, &pins->stop_dist, 0.0, "tp3mod.stop-dist")
+                    || hal_pin_new_real(tp3mod_id, HAL_OUT, &pins->travel_end, 0.0, "tp3mod.travel-end")
+                    || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->gate, 0, "tp3mod.gate")
+                    || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->lost, 0, "tp3mod.lost-continuation")
+                    || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->exec_state, 0, "tp3mod.exec-state")
+                    || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->starved_ticks, 0, "tp3mod.starved-ticks")
+                    || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->last_reject, 0, "tp3mod.last-reject")
+                    || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->epoch, 0, "tp3mod.epoch")
+                    || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->chunk_seq, 0, "tp3mod.chunk-seq")
+                    || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->rejects, 0, "tp3mod.rejects")
+                    || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->reserve_miss, 0, "tp3mod.reserve-miss")
+                    || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->sync_input_errors, 0, "tp3mod.sync-input-errors")
+                    || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->sync_overruns, 0, "tp3mod.sync-overruns")
+                    || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->tap_state, 0, "tp3mod.tap-state")
+                    || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->sync_phase, 0, "tp3mod.sync-phase")
+                    || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->sync_follow, 0, "tp3mod.sync-follow")
+                    || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->stop_inputs, 0, "tp3mod.stop-inputs")
+                    || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->cfg_epoch, 0, "tp3mod.cfg-epoch")
+                    || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->cfg_pending, 0, "tp3mod.cfg-pending")
+                    || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->stall_ticks, 0, "tp3mod.stall-ticks")
+                    || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->stalls, 0, "tp3mod.stalls")
+                    || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->sync_overflow, 0, "tp3mod.sync-overflow")
+                    || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->sync_lost, 0, "tp3mod.sync-lost")
+                    || hal_pin_new_real(tp3mod_id, HAL_OUT, &pins->stall_room, 0.0, "tp3mod.stall-room")
+                    || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->hold_flags, 0, "tp3mod.feed-hold-flags")
+                    || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->end_iseq, 0, "tp3mod.end-iseq")
+                    || hal_pin_new_ui32(tp3mod_id, HAL_OUT, &pins->s_base_hi, 0, "tp3mod.s-base-hi")
+                    || hal_pin_new_ui32(tp3mod_id, HAL_OUT, &pins->s_base_lo, 0, "tp3mod.s-base-lo")
+                    || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->readout_seq, 0, "tp3mod.readout-seq")
+                    || hal_pin_new_real(tp3mod_id, HAL_OUT, &pins->fb_hits, 0.0, "tp3mod.fb-hits")))) {
         rtapi_print_msg(RTAPI_MSG_ERR, "tp3mod: cannot create its HAL pins\n");
         seg_delete_all();
         hal_exit(tp3mod_id);
@@ -3800,7 +3820,7 @@ int rtapi_app_main(void)
         if (x1_rate < 1) {
             x1_rate = TP3_X1_RATE_DEFAULT;
         }
-        if (!x1p || hal_pin_new_bool(tp3mod_id, HAL_IN, &x1p->bump, 0, "tp3mod.x1-epoch-bump")
+        if (!x1p || (diag && (hal_pin_new_bool(tp3mod_id, HAL_IN, &x1p->bump, 0, "tp3mod.x1-epoch-bump")
                 || hal_pin_new_si32(tp3mod_id, HAL_OUT, &x1p->checked, 0, "tp3mod.x1-checked")
                 || hal_pin_new_si32(tp3mod_id, HAL_OUT, &x1p->legal, 0, "tp3mod.x1-legal")
                 || hal_pin_new_si32(tp3mod_id, HAL_OUT, &x1p->refused, 0, "tp3mod.x1-refused")
@@ -3826,7 +3846,7 @@ int rtapi_app_main(void)
                 || hal_pin_new_ui32(tp3mod_id, HAL_OUT, &x1p->stall_empty, 0, "tp3mod.x1-stall-empty")
                 || hal_pin_new_ui32(tp3mod_id, HAL_OUT, &x1p->n1n2_hw, 0, "tp3mod.x1-n1n2-hw")
                 || hal_pin_new_ui32(tp3mod_id, HAL_OUT, &x1p->units_max, 0, "tp3mod.x1-units-max")
-                || hal_pin_new_si32(tp3mod_id, HAL_OUT, &x1p->lead_min, 0, "tp3mod.x1-intake-lead-min")) {
+                || hal_pin_new_si32(tp3mod_id, HAL_OUT, &x1p->lead_min, 0, "tp3mod.x1-intake-lead-min")))) {
             rtapi_print_msg(RTAPI_MSG_ERR, "tp3mod: cannot create the X1 HAL pins\n");
             seg_delete_all();
             hal_exit(tp3mod_id);
@@ -3838,11 +3858,11 @@ int rtapi_app_main(void)
         x1.skip_stop_limits = (x1_rewalk == 0);  /* private, once at setup; a new motion epoch leaves it as it is */
 #endif
         x1.clock = rtapi_get_time;
-        hal_set_si32(x1p->lead_min, -1);                   /* no steady tick seen yet */
+        if (diag) hal_set_si32(x1p->lead_min, -1);         /* no steady tick seen yet */
         rtapi_print_msg(RTAPI_MSG_INFO, "tp3mod: X1 shadow check ON, %d charged operations per ms, stored-stop re-walk %s\n", x1_rate, x1_rewalk ? "ON (x1_rewalk = 1)" : "OFF (x1_rewalk = 0)");
         if (x2_enable) {                        /* X2 (test tree): its 14 counter pins (one hal_malloc'd struct), then the player */
             x2pins = hal_malloc(sizeof(*x2pins));
-            if (!x2pins || hal_pin_new_si32(tp3mod_id, HAL_OUT, &x2pins->started, 0, "tp3mod.x2-started")
+            if (!x2pins || (diag && (hal_pin_new_si32(tp3mod_id, HAL_OUT, &x2pins->started, 0, "tp3mod.x2-started")
                     || hal_pin_new_si32(tp3mod_id, HAL_OUT, &x2pins->ended, 0, "tp3mod.x2-ended")
                     || hal_pin_new_si32(tp3mod_id, HAL_OUT, &x2pins->samples, 0, "tp3mod.x2-samples")
                     || hal_pin_new_si32(tp3mod_id, HAL_OUT, &x2pins->hold_ticks, 0, "tp3mod.x2-hold-ticks")
@@ -3855,7 +3875,7 @@ int rtapi_app_main(void)
                     || hal_pin_new_si32(tp3mod_id, HAL_OUT, &x2pins->r_steplen, 0, "tp3mod.x2-r-steplen")
                     || hal_pin_new_si32(tp3mod_id, HAL_OUT, &x2pins->pq_max, 0, "tp3mod.x2-pq-max")
                     || hal_pin_new_si32(tp3mod_id, HAL_OUT, &x2pins->anchor_bad, 0, "tp3mod.x2-anchor-bad")
-                    || hal_pin_new_si32(tp3mod_id, HAL_OUT, &x2pins->ended_hold_ticks, 0, "tp3mod.x2-ended-hold-ticks")) {
+                    || hal_pin_new_si32(tp3mod_id, HAL_OUT, &x2pins->ended_hold_ticks, 0, "tp3mod.x2-ended-hold-ticks")))) {
                 rtapi_print_msg(RTAPI_MSG_ERR, "tp3mod: cannot create the X2 HAL pins\n");
                 seg_delete_all();
                 hal_exit(tp3mod_id);
@@ -3871,7 +3891,7 @@ int rtapi_app_main(void)
         }
         if (x3_enable) {                        /* X3 (test tree): its 21 counter pins + 1 module counter pin (X3Kh), the 43 START-gate pins (C15 / K4, x3_gate_pins_new) and, with x3_test, the 3 hook pins (one hal_malloc'd struct), then the follower */
             x3pp = hal_malloc(sizeof(*x3pp));
-            if (!x3pp || hal_pin_new_si32(tp3mod_id, HAL_OUT, &x3pp->state, 0, "tp3mod.x3-state")
+            if (!x3pp || (diag && (hal_pin_new_si32(tp3mod_id, HAL_OUT, &x3pp->state, 0, "tp3mod.x3-state")
                     || hal_pin_new_si32(tp3mod_id, HAL_OUT, &x3pp->follow_starts, 0, "tp3mod.x3-follow-starts")
                     || hal_pin_new_si32(tp3mod_id, HAL_OUT, &x3pp->follows_hold, 0, "tp3mod.x3-follows-hold")
                     || hal_pin_new_si32(tp3mod_id, HAL_OUT, &x3pp->follows_abort, 0, "tp3mod.x3-follows-abort")
@@ -3913,7 +3933,7 @@ int rtapi_app_main(void)
 #endif
                     || hal_pin_new_si32(tp3mod_id, HAL_OUT, &x3pp->jr_seen, 0, "tp3mod.x3-judge-refusals")
                     || hal_pin_new_si32(tp3mod_id, HAL_OUT, &x3pp->jr_unk, 0, "tp3mod.x3-judge-unknown")
-                    || x3_gate_pins_new()   /* C15 / K4 (START gate): the 43 new OUT pins */
+                    || x3_gate_pins_new()))   /* C15 / K4 (START gate): the 43 new OUT pins */
                     || (x3_test && (hal_pin_new_si32(tp3mod_id, HAL_IN, &x3pp->trig, 0, "tp3mod.x3-trig")
                                     || hal_pin_new_bool(tp3mod_id, HAL_IN, &x3pp->gen_bump, 0, "tp3mod.x3-gen-bump")
                                     || hal_pin_new_si32(tp3mod_id, HAL_IN, &x3pp->corrupt, 0, "tp3mod.x3-corrupt")))
