@@ -75,7 +75,7 @@ All your own lines stay. If `TPMOD` or `PLANNER_TYPE` is already there, change i
 | `[TP3]ANGULAR_TOLERANCE` | tolerance of the turning axes in degrees when the program gives no `E`. Without any, the axes stop at every corner where a turning axis changes its speed |
 | `[TP3]DISCREPANCY_TIME` | the discrepancy time of your safety system in milliseconds: how long it waits before it acts by itself. The axes begin to stop within 26 ms after motion has got a Stop or a Pause (27 ms with a servo period between 1.5 and 2 ms): first they give up their acceleration, then their speed. That is the lowest value; it stands in the example machines. Raise it if your safety system has a higher one: the motion stays the same. A lower one is refused at the start. It does not count for threads and taps, which follow the spindle, nor for the moves that LinuxCNC's own planner drives |
 | `[TP3]POLE` | `creep` (default): a move close past a pole of the kinematics runs as slowly as the joints need it; `refuse`: it is refused with a message |
-| `[TP3]AXIS_LIMITS` | `1` (default): where curves and corners set the speed, a part of the program keeps the limits of every single axis along the real path, not one common limit. It gets faster; path tolerance and limits stay. `0`: never. It needs a processor with AVX2 and FMA (most PCs since 2013) and a machine whose joints are its axes. Parts of a program in which A, B or C moves are driven as with `0` |
+| `[TP3]AXIS_LIMITS` | `1` (default): where curves and corners set the speed, a part of the program keeps the limits of every single axis along the real path, not one common limit. It gets faster; path tolerance and limits stay. `0`: never. It needs a processor with AVX2 and FMA (most PCs since 2013) and a machine whose joints are its axes. |
 | `[TP3]LOG`, `LOG_DIR`, `LOG_KEEP` | logs: 0 for none; their folder (`linuxcnc/tp3-logs` in your home folder); how many stay |
 | `G64 P0.01 E0.1` | a rounded corner stays within 0.01 of the programmed path, A B C within 0.1 degree. One curve through many short lines in X, Y and Z uses that on both sides of them. LinuxCNC itself joins lines and small arcs that lie within `P` (or `Q`, if given) of one straight line before that, for every planner: a point of the program can be up to twice `P` away from the path. A small `Q` keeps the points: `G64 P0.05 Q0.005` |
 | `G64 R0`, `G64 R1` | what follows is driven by LinuxCNC's own planner without a jerk limit, by tp3 again |
@@ -87,6 +87,7 @@ All your own lines stay. If `TPMOD` or `PLANNER_TYPE` is already there, change i
 
 `bash scripts/tp3-machine-setup --plan DIR` reads a Debian 12 or 13 PC and writes a plan into `DIR`; it changes nothing.
 Read `DIR/plan.txt`; `sudo bash scripts/tp3-machine-setup --apply DIR` carries it out and `--undo` takes it back.
+Did you prepare your PC with this script before 30 December 2026? Then run `--undo` first and plan and apply once more.
 Restart, then `bash scripts/tp3-machine-check` says what is still missing. With the HAL file `lib/hallib/tp3-machine.hal`, a
 `HALFILE` after `tp3.hal`, the machine can be switched on only while planner and checker run, broken rules stop the program,
 there is a realtime kernel, two isolated cores, realtime priority and locked memory; the window says what is missing.
@@ -122,7 +123,7 @@ A report is public: everybody can read your INI file and your NC program. Look i
 New files with their SHA-256, then the files of LinuxCNC that were changed.
 
 ```
-c4bbc49088c2aff3b0e726fc37d70d33b07239f4423158abaacea8757656b3c7  KNOWN-ISSUES-tp3.md
+9444be963bf8d5119a57cc87292adf02f515b873c6c7ad95b86d836b92de5f24  KNOWN-ISSUES-tp3.md
 051df3e31d65ebc1bb9fcc4534e4ded3f9da5ff50e90f4dfe78094f94c150bbf  configs/sim/axis/axis_mm_tp3.ini
 f46af818d5dc6c6715f0936ac243fab7ae154d9e78592a1bc849fdf690e767a8  configs/sim/axis/axis_mm_tp3_servo.ini
 cd9a3c53b5118143e777c4a4008a5d7d6ccc564b0335110ae974bd8301b7ff25  configs/sim/axis/vismach/5axis/table-rotary-tilting/xyzac-trt-tp3.ini
@@ -132,16 +133,16 @@ d040fd19e1dfe59cead97e0be6cb039700ebf241796df6634e22580dcaa39d00  lib/hallib/tp3
 08f4c9f65de941ad4a2c503c9bba6aea7e2d9fe327a0f39fc392a429d993fbc8  lib/hallib/tp3.hal
 e68c09832b468d4f8b7dc0cc92fca76e73756441c0173ec534f34f7157c36e78  lib/hallib/tp3_servo_example.hal
 5c1c3ba793cba19069954b8422df2b2b16315f4e36123846e3f208214639dbe9  scripts/tp3-install
-3462306962d5bf93e40086413dde96214b8041cfb7dc036441ae6186663d12f5  scripts/tp3-machine-check
-36603e66e9a687d445056411a97eef4ba45d129ab3f19bd686e0464dcd5950d5  scripts/tp3-machine-setup
+3261504dbccde9ba233c22c8af47e42af45522d146e96794ee8dd53cf3b957b3  scripts/tp3-machine-check
+3afa47f49c167f006874911ca282f6348b35c1a44b860eb90334d690d0ba3441  scripts/tp3-machine-setup
 fe935f6a712dfca5078abab44a712b32f9b01bd766d73ca1a9c0689ae3f926e1  scripts/tp3-report
 8e2d30a59299f3c378831b2926db3d7df65500335d23c65d45fbf855a152daaf  src/emc/tp3/Submakefile
 ffbf7421efcf2cff7395009a0bd459bbeb4f3f1b94a74ece0c0e035b3217715d  src/emc/tp3/axjudge.h
 b82968b0dd19bc9a3aea07a93e3f0a9c24c237f2763bf521f9d4a60a904f89b5  src/emc/tp3/stk_tcq.c
 e6a4ec125b0ba744dbf63adaabd262ecac098b589c32d2f94f3a9704144761a5  src/emc/tp3/stk_tp.c
 5188d1ff1418f0499e5e22bf16e3b539f46fbaf69a0fdadbe23f6b210d7f18f3  src/emc/tp3/tp3_attempt.h
-95305d158b99275deafcb0fa1124fb31773f61f0122f2728e99b119c761b1c72  src/emc/tp3/tp3_blend.c
-0d4a4bb9efbcafdc0c34daa7e5f8f32ea0ddd550967ba186083e41dd4f9dbbad  src/emc/tp3/tp3_blend.h
+7dc491c2ba47471bfe85fb7d443fec872bf08ad3d2b3efa7413262619f618010  src/emc/tp3/tp3_blend.c
+8c93c0408b04f74acc1aeebdb0e94f7b5f03abd232b467678611a06c049e818b  src/emc/tp3/tp3_blend.h
 6aabbfe96444ce0082a33fd8b303c54e87c4c0a57b88aca44222ee93d48024a1  src/emc/tp3/tp3_cold.h
 5ce2db99cd8c31d73a3de36c07b2cecebf3fe2034263ff4d14b72e7e21131c88  src/emc/tp3/tp3_cpu_list.h
 ac6902cb950b2cb878e8c6e0aaf6c40fc8294c30a3c66a632c691c0e7391b73c  src/emc/tp3/tp3_exec.c
@@ -150,29 +151,29 @@ b5659e8212e4062481604e88c4d520787e7fc0a233b45c9d8c6f4a0a0d93f1ea  src/emc/tp3/tp
 8cb689bba13e7c007fc2de5cb40de4c60fc9a5714a423822bbdbe3eedf45475b  src/emc/tp3/tp3_governor.c
 3234c577cb99109f97279f5e54442f507e7ea86db8ac1a1f715b676f3a0ef47e  src/emc/tp3/tp3_governor.h
 d29ab43fdaa8ef392b9a3453187d88afb1bc91efc43eed37c5916e8b6610adbd  src/emc/tp3/tp3_hrule.h
-d9220e4867dc2423f5ee0e6b6012e3a6a5f559357917c00982265c543362efa4  src/emc/tp3/tp3_ini_period.h
+f788dfb98e9402909479bea59331d9861425278fd784e8e19a672bbe0671120e  src/emc/tp3/tp3_ini_period.h
 48b84254ae5b48001fe620ed893a737b64a3fa4d973d6b37cbe1dd70b1057166  src/emc/tp3/tp3_jobid.h
 8b16212a4f67444277e727b5adee826dc0dfe701355041d91ba9b18f5c6f495f  src/emc/tp3/tp3_k7rup.h
 cbdffb47ce427891fdc01d73ae714b8d45c7e7f6fb6b76b27182e1a1556bab14  src/emc/tp3/tp3_keep.h
 4dc29267e47c02884b87f80fb66d3f2b637b8b53e8f50c9efe3ef5ca2d39dada  src/emc/tp3/tp3_kins.c
 de2621011ede3a58b8f3b320309d83106215ceea567c29b645e872e857775358  src/emc/tp3/tp3_kins.h
 d22a701dbb71215e9ab98143be9fad8dbe433fc6f4d19ffe0db20336959953a3  src/emc/tp3/tp3_live_lead.h
-dfa03384defb5de0bd1054dc0b159416341eb5b3faf000ed6d8129266a3feb7e  src/emc/tp3/tp3_log.h
+119fbf98f98f985655838398a69ee6a2ee27a617a706b41a83d4ef0a90b630da  src/emc/tp3/tp3_log.h
 685d3d9b2f7230ea87b22d09acb23a889781dd87bf2d8fe176ff9337bb534cb1  src/emc/tp3/tp3_names.h
-25351e16270977bb14dd95b034fd01ddcfd8fde7531dca6fc816f517c3c18bad  src/emc/tp3/tp3_nrt_affinity.h
+1ee3cb52f16661932d6aa3490ac347abb8464fb02d7ffe61a9cbf028d14ed62b  src/emc/tp3/tp3_nrt_affinity.h
 9e7f9ab80561c888a2b6dda5cceed973024fb43f0ab65a85079ffb1b0e82ab2c  src/emc/tp3/tp3_ovr.h
 d02360f54bef173144c90a9c073920eb3eef01f9ab818853e70508bbeb7e1384  src/emc/tp3/tp3_period.h
 a83173d1c7336f550d8c232f09b124c57221b36ff2cb923f5f2967077d886a73  src/emc/tp3/tp3_piece.h
 5bab5eec9e4e418e641c6e20be753b7ca3f16e845ec5bcd9b48702f1e55b84d8  src/emc/tp3/tp3_port.h
-80d8f690800a79abf65b77c9d6291d843b92e29455178a94d44f3408175894d8  src/emc/tp3/tp3_prod.c
-be61ed7af487aa19132609eab03af51e69ec96106d571a36811d9e52002f4aa9  src/emc/tp3/tp3_prod.h
-c9aba6d41029836eb18b1b991e063bafcd73585d81f64379100098e69d3bc93e  src/emc/tp3/tp3_prod_axes.h
+854ee782d8efbcac12cd815a91b1fc0427cad554730bd0084734ef2e6da03996  src/emc/tp3/tp3_prod.c
+679e126f329d1549aea065684ecd85decd4781459980e6292e1cffad0202b0c7  src/emc/tp3/tp3_prod.h
+3c0cc9449fb573e6cd3ae2aa9486daa6697594c4dbcfc340e3b8991e7a256874  src/emc/tp3/tp3_prod_axes.h
 9759384b9112606fb28a244509ea8415f7b5b867706b94e505abb2c00ba9d0f7  src/emc/tp3/tp3_ring.c
 e6a919e63f6bed2dfcd1d2b0ba924a22c1441773408c75826e43e3a5396995b1  src/emc/tp3/tp3_ring.h
-c7a7df4d7e5cbdc3b6784b93d4ddb9f2950395e9af5b6645690c677148a25248  src/emc/tp3/tp3_rprime.h
-f5056cf429fed7ef7066ca50377db0f22d7a57167b9a1d34ba351c69d7c51126  src/emc/tp3/tp3_run.c
-534a46233d981abb6fbf50fd5e8e55da693fb7dbd19a7ee52bf41ada486add6b  src/emc/tp3/tp3_run.h
-3be15b8a8f9176308a3bf3f2f977300bee3c8e3e08345c56c0dd09070a4938c3  src/emc/tp3/tp3_seg.h
+b3f3c73d67312f6a51c6027c8e545ad968729167bd0b1d6e7d0ccddbe9816c34  src/emc/tp3/tp3_rprime.h
+aa3441390850ea06bde1e870161cb612ce74c29f1b4ac79993a49a2b1a3b1ae0  src/emc/tp3/tp3_run.c
+31554ec2b81a9c1ad47b5d26116364abad1c5b010a8059b21c3ed71d4635eff6  src/emc/tp3/tp3_run.h
+51c38332089c2cf3f545513b7838f3cbf90978a9790ac537635c72e07193d471  src/emc/tp3/tp3_seg.h
 73c4a1f5c2e806498b991f81f1fb6c94b528b1d0e02a7d0f82ff4b65bb7f0f9b  src/emc/tp3/tp3_segv.h
 42debff63384e20232b3947b7c2f73137cb0b65e5900be56a2a993f2fc6c4982  src/emc/tp3/tp3_shm.h
 8d517c50890971caeb4f0b96a3bb5fb6460adb0e154c206d5cf656b9cad05808  src/emc/tp3/tp3_split.h
@@ -186,7 +187,7 @@ e386be4ad0adc845d16a5604d77a11dfb844c4b5f36ca7d8b0be4a46964189c1  src/emc/tp3/tp
 74a9a3f61495d6ced4b1fd0661a9d72532748d3d7f39fabb422622ada7e0f251  src/emc/tp3/tp3_x2.h
 711cce22e02bc1566bbc25f7deea4a93e8423ac7838346495cfed081ec43f2b9  src/emc/tp3/tp3_x3.c
 9bcf5da68a3b1201fb0da223b142b109a2a83f35c4c50c85f26f3d578fd022ec  src/emc/tp3/tp3_x3.h
-7aac59c92e2d4a4fe641ce7cac5817c05bb9bce269c933fe343f43abd8dba335  src/emc/tp3/tp3chk.c
+92e6624f4bd3472d343e88374b9da3df5526a15ed6167b230f7d33e4cd491328  src/emc/tp3/tp3chk.c
 20fecbeecd076214755ce2bbb321f932efbca617f0e81164def62101a1590570  src/emc/tp3/tp3chk_ax.h
 79be93015cbc2a24bb15392b3beb7db80597c6d1e86957f02b5c7107c315e3e2  src/emc/tp3/tp3chk_eprec.h
 26a39c8c82d0790ba2fc2e773b3b82dfb201b7e2e3e93020d3b948c111c58197  src/emc/tp3/tp3chk_eval.h
@@ -196,8 +197,8 @@ a1b8651d52efa4a70463c7d061dc1aa573836f456b506530e07190de5fb8ab91  src/emc/tp3/tp
 311204d0ab1f4700eeddff051163094266d21e2efde592f7c3094590b642eaa6  src/emc/tp3/tp3g_admit.c
 996eb9d6fce7cfddaab785b3d3957a3c91d397de96b02027ec1d7f5f39ace9cf  src/emc/tp3/tp3g_arith.c
 f8cd955ef169c7bbe505283108661188394ae8f53e059b2a3a96b3f0ffaf9312  src/emc/tp3/tp3g_arith.h
-0218e8b9e01623accef49430bdce586f965572c1fa67c30bf67175186501c59b  src/emc/tp3/tp3g_axis.c
-8396cc18349982dec451590251cfe2de05bbcb938b1a6a93aeac9c4b0d2e48d4  src/emc/tp3/tp3g_axis.h
+398933d7ba9b59011fb06980f7e56193c3ed9104c37be4617d8a1b62616384d5  src/emc/tp3/tp3g_axis.c
+5c24bffaff9a7db0662100b8c14ee516c64e07e0aa0e3191a371e1e135d43c5b  src/emc/tp3/tp3g_axis.h
 e8c01d6d399ab0e64d8d8bd34ec5695fa1a325b35a6e586dee03a263b11df926  src/emc/tp3/tp3g_ceil.c
 b186bca1e235a7f3782043d0bac59221de05f87eb8ab94f2ea731440b6473336  src/emc/tp3/tp3g_ceil.h
 02f82ffec899b60c858c76490db025f2bb8daced19bf9ddfffa662bc160b7418  src/emc/tp3/tp3g_cells.c
@@ -220,15 +221,15 @@ d090f32b661e69c0921607fa8dd33d3a0d65770076da9325a659ef75822e0c6a  src/emc/tp3/tp
 d64e092dba256b9cb6bf522ce91f5b3360004a35d443b43222fbf1e6ada992b9  src/emc/tp3/tp3g_k7.c
 dc8b153ad00040e073d8c03ef63d7f9442e6fe7fe1886b31bf9b4655f8c34cd0  src/emc/tp3/tp3g_k7.h
 8605f294ff82cf885cf33c39a561c9d9dfd2f1d7ae334a15841d8e883a21e43f  src/emc/tp3/tp3g_msg.h
-28e75a021edaae51e5eb83956c33b76d84eb73533ae09b69f5c1844743b3cce3  src/emc/tp3/tp3g_path.c
-1c46153f711db0ee8ba15f1b3fc2ff1f8cea8940dd0ec98ce604ccbe161f9893  src/emc/tp3/tp3g_path.h
+dacd4dde1f5b7fe7a0fe72cd680445a2459b55be4bf9727b9e8830860d96beeb  src/emc/tp3/tp3g_path.c
+cc7d44466c6250e9e041f17ae507e2eb0eafeaab1c1d0687435dfbc5bb49e61a  src/emc/tp3/tp3g_path.h
 e33e5be4ff37eba6ec8a29af7764df63f633f2cd7287fe9c7d4b34973f702b19  src/emc/tp3/tp3g_q.c
 d88b27402b7e1c0a79e9cfca3d5ef030912f66d9a2fe0d8392c639203285e06a  src/emc/tp3/tp3g_q.h
 a2fcdca9ea2b673c2e26c828c05267ff4762eb8cbfe16e2bea6eb5ff04b5dc24  src/emc/tp3/tp3g_rest.c
 32b09ba9c6a4ae4ee9c9764b0a00151ad26984082d51c52800fd581e80407c26  src/emc/tp3/tp3g_rest.h
 3bbd8c5305cca7bdf6e45114415eb095aa7218543da7029698f537e4e9590ba8  src/emc/tp3/tp3g_rowring.h
-e106478046b9ab0ae7b5ab72548d93e7df539c89ba7935bbd001dfbe2e6d0398  src/emc/tp3/tp3g_section.c
-0f3ccc66a912e5a75600bff05a9b2a0b760e78339dbfc07355cdbc013ff032b9  src/emc/tp3/tp3g_section.h
+8e6aa4ccea4e2fa87af52b4d5082271b533e74b948c86fea47954c73c97dcacb  src/emc/tp3/tp3g_section.c
+7126998ee86c32910a60e4bb0143494b9725115f8a75ffa41a93a75b3fe1b533  src/emc/tp3/tp3g_section.h
 aeedfae87fbde17b3bc75a7a1331de9149eb9197f439eef72e48ac34f26e00ef  src/emc/tp3/tp3g_secwire.c
 fc583076ed14595e27f9b97d393f25583404fd99f968380cebad4bad9ae66cfa  src/emc/tp3/tp3g_secwire.h
 9c5617d3ffe8ea96e39e2366d5c8ca5a18e9eb77ce9b1469537e33a2cff67ee8  src/emc/tp3/tp3g_split.c
@@ -237,7 +238,7 @@ ac09fae5f753fb8bf12a9d123416c65847cf7420bb94b303194e953b49c50bd9  src/emc/tp3/tp
 b0a921b3cee5fe01e416c485b632e23ac29b3fde8e73056b2c4469e5d37c30c1  src/emc/tp3/tp3g_stopset.h
 35e1d6e18db06c0c71ebf32f33f4b6706b41b5e93a7d6de2618ffbe23bfcc2b9  src/emc/tp3/tp3g_stream.c
 78d340247e32700623b4da8a331b83a19f39110a5af2d1017a2866c862fad65b  src/emc/tp3/tp3g_stream.h
-ba45fbaecb0119a65525f255b0dae299632c752947c26fbd9648070facad44bc  src/emc/tp3/tp3g_stream7.c
+6e3356fca485e3d64da1f24bb4509f74d03e284073356843e916981fa852823c  src/emc/tp3/tp3g_stream7.c
 8b555ceb8d5d164b47e30cc2d6981baf7f62461a7c49c7dc2f86f7953d5c468f  src/emc/tp3/tp3g_stream7.h
 bdc2edb0720dde48792b52b8435073be821201210c584358939b73964066ac5d  src/emc/tp3/tp3g_tab.c
 2fb44fb9318ee3dfab0114a6628d5601f11ebe539c6b204fcf21712ba2813937  src/emc/tp3/tp3g_tab.h
@@ -245,9 +246,9 @@ bdc2edb0720dde48792b52b8435073be821201210c584358939b73964066ac5d  src/emc/tp3/tp
 77a7d4746d802d2891538449c4a1ae39a20462529728e0c83eb87bf386b58870  src/emc/tp3/tp3g_walk.h
 c35f63668ee9b5d4475fa46d3a23787fc068c21f66a708aaaff90fcf4eecc06f  src/emc/tp3/tp3g_win.c
 b5b8a1eae1f7d1f58c7e693f7befd971ecd4d943c84e8d62e1f2470450b8b190  src/emc/tp3/tp3g_win.h
-164e9b0ece36cb06c229095312fcfe860c16eb518727c52846b87163d128e36f  src/emc/tp3/tp3log.py
-10ce204872f1e0a6294426986446c6efc341d00d1507a8a3f7bed97afb718327  src/emc/tp3/tp3mod.c
-6fecc6d06a68a4ad78fcbe510f4a2ebd0c6db02e1cf049eef40cd23537268e7d  src/emc/tp3/tp3planner.c
+454f1e175d1c21ea645fee95a3590a9804dda7c71916112e99f41adb865f3ded  src/emc/tp3/tp3log.py
+d0ae22429b70134b41653072f6f566cd73a788ce382d8678f1b82f88f8a2804d  src/emc/tp3/tp3mod.c
+733934a42b16113d94f94f8f9c2f9015378871e31e2967cc6fdeabffa26dc1bc  src/emc/tp3/tp3planner.c
 680bcb1a4bd618d4954d2c10f4f074a6eec667a35ac9f9e2eb36f540086e7e8e  src/emc/tp3/tpn_geom.c
 9b5f957e1c24ab6d40fd7578695f22f0658af956f766a49032ece3f9a97c0aa4  src/emc/tp3/tpn_geom.h
 4345e9f0a06d04183639c2a08f15b6e097f4a729537cab7f95e6c3b267e0b73f  src/emc/tp3/x1_feed.h
@@ -294,7 +295,7 @@ bd121ead63912f0c73b868767fde19d7456e7a4d12c6699d15c5d7d2a6f63d21  tests/motion/t
 3ace9d6e72f5c2674bf760b9bb34ca2a7ebf2f6dbd4d58bb19dcff7d29044451  tests/motion/tp3-setups/skip
 9f7bd77bb00174ddb478b9ebd0356edbba143cc91223b677edca94d9d7c4da34  tests/motion/tp3-setups/start.ngc
 539b1d17c8f2a77fbccf20069a936e9fece16e272359d33b801fa31121c33a34  tests/motion/tp3-setups/strict.ini
-dea11065fe274140bcda58c04d795b65889b14114d700b3c391c25e10beafc0f  tests/motion/tp3-setups/test.sh
+cb626eeab1384ed21f55e2ef076f1bb9aec120fb72d251c35d6f7573d28aac24  tests/motion/tp3-setups/test.sh
 5909b161221f9607e15db74d4eccc218506ebbe1f3e4d89c96cd316fdd9820d6  tests/motion/tp3-start/expected
 3ace9d6e72f5c2674bf760b9bb34ca2a7ebf2f6dbd4d58bb19dcff7d29044451  tests/motion/tp3-start/skip
 9f7bd77bb00174ddb478b9ebd0356edbba143cc91223b677edca94d9d7c4da34  tests/motion/tp3-start/start.ngc
