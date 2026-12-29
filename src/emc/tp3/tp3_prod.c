@@ -337,6 +337,23 @@ static struct { uint64_t sid, latch; int line; } refold_said;   /* one refusal l
 static struct { uint64_t sid, latch; } refold_no;
 static struct { uint64_t sid, latch, next; unsigned n; } refold_rest;
 #define REFOLD_REST_G 32u               /* grid ms after the first discard (4 batches); twice that after every further one */
+/* A dragged slider brings a new value every few ms. A try to take it over needs about as much time as the motion it brings, and it throws away what is calculated behind the last
+ * published row. Values that follow each other fast would use up all prepared motion, and the axes would stop. So, with less than a full stock, a finished batch goes out first and the
+ * newest value is taken behind it, and only while the time left pays for the try and for the batch that has to follow. Behind a full stock nothing changes */
+#define REFOLD_FULL_NS 26000000LL       /* a full stock: from the played place to the last published row; without a change it is 27 to 35 ms */
+#define REFOLD_OUT_NS 3000000LL         /* a batch is out two servo cycles and so long before its first row is due: the checker judges it first */
+#define REFOLD_LEAST_NS 12000000LL      /* no try behind a batch with less time than this: a stock as small as that is still being built up */
+static long long pace_try, pace_batch;  /* ns: the largest time of the latest tries and of the latest ordinary batches, an eighth less with each one */
+static long long put_off_at;            /* since when newer values wait for more stock; 0 = none does */
+static void pace_note(long long *most, long long ns)
+{
+    const long long less = *most - *most / 8;
+    *most = ns > less ? ns : less;
+}
+static int stock_full(const run_t *r, const uint64_t *w)
+{
+    return (long long)(r->submitted_g * 1000000u) - (long long)w[TP3_X4R_T_NS] >= REFOLD_FULL_NS;
+}
 /* the newest latch that could not be served because the parent's
  * deceleration bridge is unfinished or a row bank / checker chain is not free.
  * admit_tick = the first report tick at which neither blocks (0 = still blocked):
@@ -3113,6 +3130,21 @@ static int reserve_batch(run_t *r, uint64_t *held_tick)
     return 1;
 }
 
+/* Behind a batch that found room at once, with less than a full stock: a newer feed value is taken here, before the next batch is calculated. 0 = go on */
+static int value_behind(run_t *r)
+{
+    uint64_t w[TP3_X4R_END+1];
+    if (product_role != TP3_ROLE_D2 || r != &parent->r || !r->head_published || r->q_count || (r->moving && !r->refilled) || x4_rep_read(w)) return 0;
+    const long long c0 = now_clk(CLOCK_MONOTONIC);
+    service_candidate(r, w);
+    bt_cand_total += now_clk(CLOCK_MONOTONIC) - c0;
+    if (refold_cut) {           /* as in the wait of publish_ordinary */
+        r->restart_wait = 1;
+        return X4_AT(r);
+    }
+    return gen_failed() ? TP3P_AB_GEN : 0;
+}
+
 static int publish_ordinary(run_t *r)
 {
     long long t0 = now_clk(CLOCK_MONOTONIC);
@@ -3121,6 +3153,7 @@ static int publish_ordinary(run_t *r)
         r->first_work_ns = t0 - r->gen_start_ns;
     uint64_t held_tick = 0;
     const uint64_t end_g = r->submitted_g;
+    int waited = 0;
     r->bt_end = t0;
     r->bt_cand_end = bt_cand_total;
     for (;;) {
@@ -3135,8 +3168,9 @@ static int publish_ordinary(run_t *r)
             if (!x4_rep_read(w)) {
                 hold_observe(r, w);
                 /* an adopted run publishes its first refill batch before
-                 * it can be replaced again (its lead is only the first batch). */
-                if (!r->moving || r->refilled) {
+                 * it can be replaced again (its lead is only the first batch). With less than a full stock the batch goes out first, while
+                 * there is room: nothing calculated is thrown away, and a newer value is taken behind it (value_behind) */
+                if ((!r->moving || r->refilled) && (waited || stock_full(r, w))) {
                     const long long c0 = now_clk(CLOCK_MONOTONIC);
                     service_candidate(r, w);
                     bt_cand_total += now_clk(CLOCK_MONOTONIC) - c0;
@@ -3163,6 +3197,7 @@ static int publish_ordinary(run_t *r)
             bt_note(r, TP3P_AB_X4, 0, 0, bt_cand_total - r->bt_cand0, end_g, r->buffered);
             return X4_AT(r);
         }
+        waited = 1;
         nap_ns(TP3P_NAP_NS);
     }
     for (i = 0; i < r->buffered; i++) {
@@ -3183,7 +3218,7 @@ static int publish_ordinary(run_t *r)
     }
     r->buffered = 0;
     r->committed = 0;
-    return 0;
+    return waited ? 0 : value_behind(r);
 }
 
 /* the side effects of the not yet committed rows of r->batch[], derived from the encoded entries, in order.
@@ -3426,6 +3461,7 @@ static int publish_queued(run_t *r)
         r->reserved = 0;
         return why;
     }
+    pace_note(&pace_batch, (r->bt_end - r->bt_start) - (r->bt_cand_end - r->bt_cand0) - r->bt_pump);
     if (q_may(r)) {
         q_push(r);
         pgap_push(r, &pm);
@@ -5282,6 +5318,7 @@ static int refold_adopt(run_t *r)
         }
     }
     n->refilled = 1;
+    put_off_at = 0;
     refold_cut = 1;
     adopted_sid = n->sid;
     spare->state = PRIVATE_ADOPTED;
@@ -5314,7 +5351,10 @@ static int refold_route(run_t *r, const uint64_t *w)
     memcpy(&scale, &he[TP3_X4H_NET], 8);
     memcpy(&vl, &he[TP3_X4H_VLIM], 8);
     if (scale == 0.0) return 1;
-    if (latch <= r->applied_latch || r->x4s == 0.0) return 1;
+    if (latch <= r->applied_latch || r->x4s == 0.0) {
+        put_off_at = 0;         /* no newer value waits */
+        return 1;
+    }
     memcpy(&head, &r->x4rec[TP3_X1_PR_NET], 8);
     memcpy(&head_vl, &r->x4rec[TP3_X1_PR_VLIM], 8);
     if (r->parent_scale > head) head = r->parent_scale;          /* the highest value this publication has used so far */
@@ -5371,10 +5411,24 @@ static int refold_route(run_t *r, const uint64_t *w)
         return 1;
     }
     const long long now = now_clk(CLOCK_MONOTONIC);
-    const long long slack = (long long)(S * 1000000u) - (long long)w[TP3_X4R_T_NS] - 2 * (long long)w[TP3_X4R_PERIOD] - 500000;
+    const long long slack = (long long)(S * 1000000u) - (long long)w[TP3_X4R_T_NS] - 2 * (long long)w[TP3_X4R_PERIOD] - REFOLD_OUT_NS;
     if (observed_at <= 0 || slack <= 0 || now >= observed_at + slack) {
         refold_say("refuse", __LINE__, r, w, v, cap, 0, slack / 1000);
         return 1;
+    }
+    /* With a finished batch in hand a try costs nothing: when it takes too long that batch goes out. Without one the time left has to pay for the try and, with the 8 ms it brings, for the
+     * batch behind it. When this has put off the values for 32 ms, the time of the try alone is enough: a try brings as much motion as an ordinary batch and costs about as much */
+    if (!r->buffered) {
+        const long long both = pace_try + pace_batch + pace_batch / 4 - (long long)TP3_X4_BATCH * 1000000;
+        long long need = pace_try + pace_try / 4;
+        if (both > need) need = both;
+        if (need < REFOLD_LEAST_NS) need = REFOLD_LEAST_NS;
+        if (put_off_at && now - put_off_at >= (long long)TP3_X4_T7_NS) need = pace_try;
+        if (observed_at + slack - now < need) {
+            if (!put_off_at) put_off_at = now;
+            refold_say("later", __LINE__, r, w, v, cap, 0, slack / 1000);
+            return 1;
+        }
     }
     if (rf.sid == r->sid && rf.latch == latch && rf.S == S) return 1;
     rf.sid = r->sid;
@@ -5387,7 +5441,7 @@ static int refold_route(run_t *r, const uint64_t *w)
     rf.bridge_row = (head > scale || vlow) ? at + 1 : 0;   /* a bridge row at every lowering: the old limits stay the physical limits */
     memcpy(rf.x, row->end, sizeof rf.x); memcpy(rf.x, &x, sizeof x);
     rf.t0 = now;
-    join.deadline_ns = observed_at + slack;
+    join.deadline_ns = observed_at + slack;     /* a try that lasts longer than expected is given up while a batch in hand can still go out in time */
     join.g = S;
     memcpy(join.report, w, sizeof join.report);
     memcpy(join.history, he, sizeof he);
@@ -5410,6 +5464,7 @@ static int refold_route(run_t *r, const uint64_t *w)
     refold_src = NULL;          /* the generator has its copy (refold_copy ran before its first row) */
     rf.cpu_us = (now_clk(CLOCK_THREAD_CPUTIME_ID) - rf.cpu0) / 1000;
     const long long gen_us = (now_clk(CLOCK_MONOTONIC) - rf.t0) / 1000;
+    pace_note(&pace_try, gen_us * 1000);
     const int why = spare->state == PRIVATE_BATCH ? refold_adopt(r) : __LINE__;
     if (!why) {
         refold_say("adopt", __LINE__, r, w, v, cap, gen_us, slack / 1000);
