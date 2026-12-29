@@ -4924,6 +4924,49 @@ static void *publog_writer(void *arg)
     return 0;
 }
 
+/* THE THREAD THAT PREPARES THE WAY ALWAYS GETS ITS TURN. It (19) shares its processor with the thread that calculates the steps (21, tp3_prod.c) and, on a PC with few cores, with the checker (20). Both go first, for
+ * what they do is played next. While they work without a pause, on a PC that is hardly fast enough for the program, it would never run, and realtime, which asks for a sign of life of it within 1 s (chunk_hb), would take
+ * the planner for dead and end the program. So one more thread stands above all of them, from its first moment on, and looks every TURN_LOOK_MS, a tenth of that second, whether the sign has changed. If not, the waiting
+ * thread goes first until it has answered, whatever the others calculate: realtime waits in vain only for a thread that gives no sign although it has the processor. It is what stalld does for the threads of a whole Linux */
+#define TURN_LOOK_MS 100
+static pthread_t prep_thr, keeper_thr;
+static int keeper_on;
+static void *turn_keeper(void *arg)
+{
+    const struct sched_param first = { .sched_priority = 22 }, usual = { .sched_priority = 19 };
+    uint64_t hb = 0, now;
+    (void)arg;
+    while (!quit) {
+        sleep_ms(TURN_LOOK_MS);
+        now = atomic_load_explicit(&shm->chunk_hb, memory_order_relaxed);
+        if (now == hb) {
+            pthread_setschedparam(prep_thr, SCHED_FIFO, &first);
+            do {
+                sleep_ms(1);
+            } while ((now = atomic_load_explicit(&shm->chunk_hb, memory_order_relaxed)) == hb && !quit);
+            pthread_setschedparam(prep_thr, SCHED_FIFO, &usual);
+        }
+        hb = now;
+    }
+    return 0;
+}
+
+/* born with its rank: created without it, it would wait behind the threads it stands above */
+static void keep_turns(void)
+{
+    const struct sched_param keeper = { .sched_priority = 23 };
+    pthread_attr_t kt;
+    prep_thr = pthread_self();
+    pthread_attr_init(&kt);
+    pthread_attr_setstacksize(&kt, 1 << 16);
+    pthread_attr_setinheritsched(&kt, PTHREAD_EXPLICIT_SCHED);
+    pthread_attr_setschedpolicy(&kt, SCHED_FIFO);
+    pthread_attr_setschedparam(&kt, &keeper);
+    keeper_on = pthread_create(&keeper_thr, &kt, turn_keeper, 0) == 0;
+    pthread_attr_destroy(&kt);
+    if (!keeper_on) fprintf(stderr, "tp3planner: no thread that keeps the turns: a program that is too much for this PC can end with reason 2\n");
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 1) tp3_log_start(0);    /* the plain run: the figures of the start go into the session's log */
@@ -5167,7 +5210,7 @@ int main(int argc, char **argv)
     }
     /* The live stop-period declaration comes from the same startup setting as the checker. */
     const char *startup_n = getenv("TP3_NRT_STOP_PERIOD_MS");
-    int best_effort = 0;
+    int best_effort = 0, ranked = 0;
     if (!startup_n && argc == 1) {
         startup_n = "24";
     }
@@ -5178,6 +5221,7 @@ int main(int argc, char **argv)
         struct sched_param sp = { .sched_priority = 19 };
         if (sched_setscheduler(0, SCHED_FIFO, &sp) == 0) {
             tp3_prod_prio = 21;
+            ranked = 1;
         } else {
             fprintf(stderr, "tp3planner: no right to realtime priority (%s): enough for a simulation, not for a machine\n", strerror(errno));
         }
@@ -5346,6 +5390,7 @@ int main(int argc, char **argv)
         }
     }
     tp3_log_switch();
+    if (ranked) keep_turns();
     hal_ready(comp_id);
 
     tp3_intake_ring *in = &shm->intake;
@@ -5435,6 +5480,7 @@ int main(int argc, char **argv)
         }
         sleep_ms(1);
     }
+    if (keeper_on) pthread_join(keeper_thr, 0);     /* it looks at quit every TURN_LOOK_MS at least */
     int stalled = 0, abandoned = 0;
     /* at exit the logger drains first (it needs only stderr) and the fallback summary is printed BEFORE the wait for the log
      * writer: a stalled log target can no longer cost the summary. The wait for the logger is at most 1 s, the one for the writer at most 2 s, and a
