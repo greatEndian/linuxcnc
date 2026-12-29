@@ -26,7 +26,7 @@ Five things tp3 does not drive: probe moves (`G38.2` to `G38.5`), a rotary axis 
 
 ## Build and start
 
-On Debian 12 or 13, on a 64 bit PC. The commands install the packages that the build needs. LinuxCNC itself is not installed: it stays in the one folder `linuxcnc-tp3` and is started from there. On other processors, and with RTAI, this branch builds LinuxCNC without tp3.
+On Debian 12 or 13, on a 64 bit PC. The commands install the packages that the build needs. LinuxCNC itself is not installed: it stays in the one folder `linuxcnc-tp3` and is started from there. About 1.3 GB are downloaded; have 5 GB of free disk space. If the answer is `sudo: command not found`, type as root `apt install sudo`, then `adduser YOURNAME sudo`, and log in again. On other processors, and with RTAI, this branch builds LinuxCNC without tp3.
 
 ```
 sudo apt update
