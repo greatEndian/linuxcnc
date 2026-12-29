@@ -8,6 +8,7 @@
 #define TP3G_SECTION_H
 #include "tp3g_stream7.h"
 #include "tp3g_rest.h"
+#include "tp3_rprime.h"
 
 #define TP3G_EPSC 1e-9                 /* gen5.py:18 EPSC (M:1655) */
 #define TP3G_FEED 300.0                /* M:44 FEED (run_section7's vstar, M:1765) */
@@ -80,11 +81,11 @@ typedef struct {
     const double *rowF;                                             /* the programmed feed F_k (mm/s) of each region, rows[0 .. n - 1]; NULL = off: today's scalar feed, bit for bit */
     double ovr;                                                     /* the override the ceiling is folded with (finite, > 0); read only when rowF != NULL, 0 there is refused */
     double x0;                                                      /* the absolute planned origin the section starts at (stream x0, K7 and rest observers); 0.0 (memset) = the old relative start, bit for bit */
-    int bridge_row; const double *rowR;                              /* the private |r'| bound R >= 1 of each region (same count as rowF), the cap folds RD(RD(F x ovr) / R); NULL = off, bit for bit as before */
+    int bridge_row; const tp3_rp_row *rowR;                          /* of each region (same count as rowF): the private |r'| bound R >= 1, the cap folds RD(RD(F x ovr) / R), and the factor of the slider (vcap, parent_vlim); NULL = 1 and 1 */
     double parent_scale, parent_vlim;
     int moving_suffix;                                               /* explicit source input; no implicit change to old rest domain rule */
     double v0, a0;                                                  /* exact generator start state at x0 (mm/s, mm/s^2); zero-initialized rest path unchanged */
-    double vcap;                                                    /* v15: the X4 latch's vLimit, an upper bound on every folded V (read only when rowF != NULL); 0.0 (memset) = none, bit for bit as before */
+    double vcap;                                                    /* v15: the X4 latch's vLimit, times the factor of the row an upper bound on its folded V (read only when rowF != NULL); 0.0 (memset) = none, bit for bit as before */
     int (*opportunity)(void); /* speculative zero solve, before any publication */
     /* (R-A): the table of an OPEN job grows while it is generated; all zero = a closed section, bit for bit as before. grow returns the new row count */
     int (*grow)(void *ctx, long c, double stop_x);
@@ -185,10 +186,8 @@ int tp3g_cap_pieces(const tp3g_seccap *c, long first_row, tp3g_k7pc *pc, int cap
 
 /* the per-region programmed feed. out[k] = rows[k] with V := min(V, RD(F[k] x ovr)) (RD = tp3_ovr_mul, 's exact downward
  * product), so a ceiling the generator already honours only goes DOWN; A, J, s0, s1 are copied unchanged. *vmax = max over k of RD(F[k] x ovr):
- * the scalar target of the run (an upper bound; the ceilings govern, also from a high feed into a lower one). 0, or TP3G_GATE_INVALID with
+ * the scalar target of the run (an upper bound; the ceilings govern, also from a high feed into a lower one). vl: the velocity slider, 0 = none. 0, or TP3G_GATE_INVALID with
  * nothing written beyond out[0 .. k - 1]: a NULL argument, n outside 1 .. TP3G_SEC_ROWS, ovr not finite or <= 0, or any F[k] not finite, <= 0
  * or above TP3_V_MAX (a missing / zero / negative / NaN feed is refused, never replaced by TP3G_FEED). O(n), no allocation. */
-int tp3g_feed_fold(const tp3g_row *rows, const double *F, int n, double ovr, tp3g_row *out, double *vmax, const double *R, double m);
-
-#include "tp3_rprime.h"                                       /* (appended: no line above moves) */
+int tp3g_feed_fold(const tp3g_row *rows, const double *F, int n, double ovr, double vl, tp3g_row *out, double *vmax, const tp3_rp_row *R, double m);
 #endif

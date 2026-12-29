@@ -17,6 +17,9 @@
 
 #include "tpn_geom.h"
 
+/* the way of a move is its length over all axes; one degree of A B C counts as this much of it: a millimetre, in units of the machine. Set once, by the planner, before the first move */
+extern double tp3_way_turn;
+
 /* the thread behind one of its corners, stretch after stretch (a straight, a corner, a straight ...): way, highest speed, least A and J */
 typedef struct { double way, V, A, J; } tp3_stretch;
 
@@ -25,7 +28,9 @@ typedef struct {
     tpn_geom geom;
     tpn_lim lim;            /* limits of its interior */
     tpn_lim lim2;           /* D1 (B5): band 2, the same for the highest feed override (= lim if none) */
-    double vreq;            /* programmed feed */
+    double vreq;            /* programmed feed, along the way */
+    double prog;            /* the F of the program for the moves beside it too (tp3_rprime_feed), HUGE_VAL = none, */
+    int grp;                /* and what it counts: TP3_RP_GRP_* of the programmed words, before snapping, translation and coalescing */
     const tp3_stretch *beh; int nbeh;       /* a move of a thread: what follows the corner at its start, counted from the corner itself; as far as it is known (tp3planner.c, thread_join) */
     double vcorner;         /* a move of a thread: the most the corner at its end may have, for the sake of those behind it; 0 = no such limit */
     int spindle;            /* the spindle it follows */

@@ -314,10 +314,6 @@ static inline int tp3_rprime_bound_deg(const double (*c)[TP3_RP_NAX], int bdeg, 
     return TP3_RP_BAD_INPUT;
 }
 
-/* the one-line call form used by tp3chk.c, so the call site keeps its physical line count (the #line sites of the checker stay put). Production: exactly the expression the call site held before
- * (bdeg 5: the quintic bound, anything else: TP3_RP_BAD_INPUT); scratch: tp3_rprime_bound_deg (adds bdeg 7) */
-#define TP3_RP_BOUND_DEG(c, bdeg, H, grp, Rup) tp3_rprime_bound_deg((c), (bdeg), (H), (grp), (Rup))
-
 /* the feed group of ONE programmed leg from its original intake displacement (9 words, before snapping / translation / coalescing): an arc is
  * always XYZ; a line is XYZ if its XYZ norm is > 1e-9, else UVW if its UVW norm is > 1e-9, else ABC (the stock feedLength rule) */
 static inline int tp3_rprime_leg_group(int is_arc, const double *d9)
@@ -328,8 +324,94 @@ static inline int tp3_rprime_leg_group(int is_arc, const double *d9)
     return TP3_RP_GRP_ABC;
 }
 
-/* the blend's group: the first one, in the order XYZ, UVW, ABC, that either leg selects */
-static inline int tp3_rprime_blend_group(int g0, int g1) { return g0 < g1 ? g0 : g1; }
+/* ---- the way over all axes ----
+ *
+ * The way of a move is its length over all axes, one degree of A, B, C counting as `turn` units of length (one millimetre). What LinuxCNC's feed counts, X Y Z, else U V W, else A B C, goes only a share of that way.
+ * So a piece has the feed word F / share, and its R bounds the rates of that group against the share: a speed of at most word x scale / R keeps the group within F x scale, all along the piece. Where nothing but X Y Z
+ * (or U V W) moves the share is 1: the word is F and R the bound above, bit for bit. */
+#define TP3_RP_SHARE 1e-6               /* a group that stands at both ends of a blend counts with this much, R says the rest */
+#define TP3_RP_FREE 1e9                 /* the factor of the velocity slider where it counts nothing */
+
+/* the rate of the group grp, the larger one at the two ends of a piece; a, b: the rates of the nine axes there */
+static inline double tp3_rprime_share(const double *a, const double *b, int grp, double turn)
+{
+    static const int ax0[3] = { 0, 6, 3 };
+    double na = 0.0, nb = 0.0;
+    int i, others = 0;
+    for (i = 0; i < TP3_RP_NAX; i++) {
+        if (i >= ax0[grp] && i < ax0[grp] + 3) {
+            na += a[i] * a[i];
+            nb += b[i] * b[i];
+        } else {
+            others |= a[i] != 0.0 || b[i] != 0.0;
+        }
+    }
+    return others ? sqrt(fmax(na, nb)) : grp == TP3_RP_GRP_ABC ? 1.0 / turn : 1.0;
+}
+
+/* The feed of the program on a move, for the group its F counts. What LinuxCNC hands over (vel) is F cut down to the speed at which the first axis of the move is at its limit. Where that is a turning axis, vel can be a thousandth of F
+ * or less: true along this move, and wrong for every piece that goes on to the next one. So across moves only F itself counts, here f (tp3_seg.h, fword, in the unit of the machine). HUGE_VAL = the move says nothing about the feed
+ * beside it: in G93 F is a time for each move, and a rapid has none */
+static inline double tp3_rprime_feed(double vel, double f)
+{
+    return f == 0.0 ? vel : f > 0.0 ? fmax(vel, f) : HUGE_VAL;
+}
+
+/* The length of a line over all axes for each unit of the length its feed counts (group grp): so much faster its speed along the way is than what LinuxCNC hands over. d9: from start to end as programmed, not as planned: behind an arc
+ * the start is moved by a hair, and that can be as much as all of X Y Z that a turning axis has beside it. 1 where nothing but X Y Z moves */
+static inline double tp3_rprime_way(const double *d9, int grp, double turn)
+{
+    const double n[3] = { d9[0] * d9[0] + d9[1] * d9[1] + d9[2] * d9[2], d9[6] * d9[6] + d9[7] * d9[7] + d9[8] * d9[8], d9[3] * d9[3] + d9[4] * d9[4] + d9[5] * d9[5] };
+    return sqrt((n[0] + n[1] + turn * turn * n[2]) / n[grp]);
+}
+
+/* What X Y Z go together on an arc for each unit of its way L. Its words have no rates for them: planner and checker take this one, from the same published words */
+static inline double tp3_rprime_arc_rate(double angle, double radius, double spiral, double hx, double hy, double hz, double L)
+{
+    const double arc = angle * (radius + 0.5 * spiral);
+    return sqrt(arc * arc + hx * hx + hy * hy + hz * hz) / L;
+}
+
+typedef struct {
+    double word;                        /* the feed word of the piece */
+    double R;                           /* its bound, 1 on a line or an arc */
+    double slide;                       /* the slider counts X Y Z, else U V W, and no turn alone: its value times this is the limit of the speed along the way */
+} tp3_rp_caps;
+
+/* what the planner and its generator keep beside a row, in their own process only: the bound of its piece and the factor of the slider */
+typedef struct { double R, slide; } tp3_rp_row;
+static inline double tp3_rp_bound(const tp3_rp_row *b, int k) { return b ? b[k].R : 1.0; }
+static inline double tp3_rp_slider(const tp3_rp_row *b, int k, double vl) { return b ? vl * b[k].slide : vl; }     /* 0 = no limit, and stays it */
+
+/* A blend with its coefficients c, or (c = 0) a line or an arc with the rates g. Two rules make its feed word. Along the way: top, the lowest speed that one of its moves asks for along its own way. And what the program's F counts
+ * is never faster than F: F[grp] = the lowest one of the moves under it for the group grp (tp3_rprime_feed), HUGE_VAL = none. turn: 1 for a synchronized piece, its way is the length LinuxCNC counts, degrees where nothing but
+ * A B C moves */
+static inline int tp3_rprime_caps(const double (*c)[TP3_RP_NAX], int deg, double H, const double *g, const double *F, double turn, double top, tp3_rp_caps *o)
+{
+    double a[TP3_RP_NAX], b[TP3_RP_NAX], s[3], w[3] = { HUGE_VAL, HUGE_VAL, HUGE_VAL }, r[3] = { 1.0, 1.0, 1.0 };
+    int i, k, rc, sl;
+    for (i = 0; i < TP3_RP_NAX; i++) {
+        a[i] = c ? c[1][i] / H : g[i];
+        b[i] = c ? 0.0 : g[i];
+        for (k = 1; c && k <= deg; k++) b[i] += k * c[k][i] / H;
+    }
+    for (k = 0; k < 3; k++) s[k] = tp3_rprime_share(a, b, k, turn);
+    sl = s[TP3_RP_GRP_XYZ] > 1e-9 ? TP3_RP_GRP_XYZ : s[TP3_RP_GRP_UVW] > 1e-9 ? TP3_RP_GRP_UVW : -1;     /* what the slider counts */
+    o->word = top;
+    for (k = 0; k < 3; k++) {
+        if (!(F[k] < HUGE_VAL) && k != sl) continue;
+        if (c) s[k] = fmax(s[k], TP3_RP_SHARE);
+        rc = c ? tp3_rprime_bound_deg(c, deg, s[k] == 1.0 ? H : nextafter(H * s[k], 0.0), k, &r[k]) : TP3_RP_OK;
+        if (rc != TP3_RP_OK) return rc;
+        if (F[k] < HUGE_VAL) w[k] = s[k] == 1.0 ? F[k] : nextafter(F[k] / s[k], 0.0);
+        o->word = fmin(o->word, w[k]);
+    }
+    o->R = 1.0;
+    for (k = 0; k < 3; k++)
+        if (F[k] < HUGE_VAL) o->R = fmax(o->R, w[k] == o->word ? r[k] : tp3_rp_ru(r[k] * tp3_rp_ru(o->word / w[k])));
+    o->slide = sl < 0 ? TP3_RP_FREE : s[sl] == 1.0 && r[sl] == 1.0 ? 1.0 : nextafter(1.0 / (s[sl] * r[sl]), 0.0);
+    return isfinite(o->word) && isfinite(o->R) && isfinite(o->slide) ? TP3_RP_OK : TP3_RP_NOT_FINITE;
+}
 
 /* ---- exact comparison of the real product R * v with C ---- */
 

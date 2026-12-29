@@ -1,10 +1,11 @@
-/* The servo period of the machine file, read in one way by planner and checker (Linux nRT process startup only) */
+/* The servo period and the unit of length of the machine file, read in one way by planner and checker (Linux nRT process startup only) */
 #ifndef TP3_INI_PERIOD_H
 #define TP3_INI_PERIOD_H
 
 #include <errno.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <strings.h>
 #include <inifile.h>
 
 /* [EMCMOT]SERVO_PERIOD in ns: a whole number and nothing else. 0 = missing or not usable. *exact = 1: a third of a millisecond, which has its own route */
@@ -23,6 +24,17 @@ static inline uint32_t tp3_ini_period_ns(int *exact)
     if (errno != 0 || *end != '\0' || ns < 1000u || ns > 65535000u) return 0;
     *exact = ns == 333333u;
     return (uint32_t)ns;
+}
+
+/* [TRAJ]LINEAR_UNITS as initraj.cc reads it, a name or units for each mm. Here: how many mm the unit of the machine is; 1 = mm, missing or not usable */
+static inline double tp3_ini_unit_mm(void)
+{
+    const char *ini = getenv("INI_FILE_NAME");
+    char txt[64];
+    double per_mm = 0.0;
+    if (!ini || !*ini || iniFindString(ini, "LINEAR_UNITS", "TRAJ", txt, sizeof txt) != 0 || strcasecmp(txt, "mm") == 0 || strcasecmp(txt, "metric") == 0) return 1.0;
+    if (strcasecmp(txt, "in") == 0 || strcasecmp(txt, "inch") == 0 || strcasecmp(txt, "imperial") == 0) return 25.4;
+    return iniFindDouble(ini, "LINEAR_UNITS", "TRAJ", &per_mm) == 0 && per_mm >= 1e-6 && per_mm <= 1e6 ? 1.0 / per_mm : 1.0;
 }
 
 #endif

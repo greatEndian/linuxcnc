@@ -33,8 +33,6 @@ void tp3g_axis_begin(tp3g_axis *a, const tpn_axlim *lim, tp3g_axis_row row, void
 static inline int tp3g_axis_words(uint64_t period_ns) { return (int)(period_ns < 140000u ? period_ns / 10000u + 2u : 16u) - 1; }
 /* what it did since the last call of this */
 void tp3g_axis_counters(tp3g_axis *a, tp3g_axis_counts *c);
-/* 1 = a piece on which the way is no measure for an axis (tp3g_path_plain) has come into view since begin. The calculation is not made for it: the rows take over */
-int tp3g_axis_other(const tp3g_axis *a);
 
 /* the stop pc is stored behind the state s from now on: called for every step that goes out, also for one played from a stored stop. The last 1024 are kept */
 void tp3g_axis_keep(const double s[3], const tp3g_pc *pc, int n);

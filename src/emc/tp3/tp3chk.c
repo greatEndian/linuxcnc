@@ -388,7 +388,7 @@ static int ck_broken, ck_have;
 /*  ( + r2a): a kept chunk also keeps what a later cell and the next chunk's joins need: its kind, its end pose / tangent / curvature, stop_end,
  * seg_end, nmid, iseq, and for a BLEND the index of its polynomial in kblend[] (the blend's g is 0: the cells over it are certified against the polynomial's enclosure, not against g). */
 typedef struct { double s0, s1, g[TPN_NAX]; int ptype; uint64_t cfg; int kind, stop_end, seg_end, nmid; uint64_t iseq; uint64_t bid; double endp[TPN_NAX], endt[TPN_NAX], endk[TPN_NAX]; double g1[TPN_NAX], g2[TPN_NAX], kscale;   /* an ARC keeps its per-axis bounds G (= g[]), G1, G2; kscale = the curvature rounding scale of a blend (cmax / H^2), else 0 */
-                 double feed; int route; uint64_t seq, er; double Rchk; int rgrp, nrg; double rgs0[TP3_CHUNK_REGIONS];   /* the checker's own |r'| bound of a blend (0 = unknown), its feed group, the region starts */
+                 double feed; int route; uint64_t seq, er; double Rchk, slide; int rgrp, nrg; double rgs0[TP3_CHUNK_REGIONS];   /* the checker's own |r'| bound of a blend (0 = unknown), its factor of the velocity slider (tp3_rprime.h), the first group its feed counts, the region starts */
                  uint64_t job_seq0, job_iseq0, rows_digest, job_origin; double s1w;       /* s1w: its end as it came (tp3_frame.h) */
                  } kchunk_t;   /* Canonical job range and row digest accumulated only from sealed chunks. */
 #define CHK_NBLEND 512u
@@ -403,19 +403,24 @@ static int have_first_start;
 static kchunk_t ktab[CHK_NCHUNK];
 #define CHK_MT_TRAVERSE 1                /* v15: EMC_MOTION_TYPE_TRAVERSE (src/emc/motion/motion_types.h); the intake record's canon_type */
 static int io_succ_arc;                  /* (X-1): the intake record of a BLEND's own iseq (its successor move) is an ARC (set by the chunk loop before do_chunk, 0 otherwise; the offline path has no intake records: 0) */
-static int io_grp_last = -1, io_bgrp1 = -1, io_bgrp = -1;   /* the feed group of the last intake record read, of a blend's successor, of the blend (the first group either leg selects) */
+static double io_own[3], io_F[3];        /* of the moves under the piece, by what their feed counts (TP3_RP_GRP_*), HUGE_VAL = none counts that: the lowest feed as LinuxCNC hands it over, true along the move itself; and the lowest F of the program, for a piece across moves (tp3_rprime_feed) */
+static double io_ask;                    /* the lowest speed that a line among them asks for along its own way */
+static double chk_turn = 1.0;            /* one degree of A B C is so long in the way of a move: a millimetre, in units of the machine */
 static double io_end[TPN_NAX], io_tol, io_etol;      /* of the last intake record read: its programmed end, G64 P, G64 E (0 = not given) */
-static double chk_rcur;                  /* the checker's own |r'| bound of the blend do_chunk just judged (ktab_add stores it); 0 = none */
+static double chk_rcur, chk_slide = 1.0; /* the checker's own |r'| bound of the blend do_chunk just judged and the factor of the slider on the piece (ktab_add stores them); 0 = none */
 static int chk_rgrp_cur = -1;
 static uint64_t n_rp_win, n_rp_ref, n_rp_unprov;   /* blend windows judged by the exact check, refused, unprovable (text summary only) */
 /* the feed group of one intake record from its programmed words (the same arithmetic as the planner's rp_leg_group) */
-static int rp_leg_group(int kind, const EmcPose *st, const EmcPose *en)
+static int rp_leg_group(int kind, const EmcPose *st, const EmcPose *en, double turn, double *way)        /* way: of a line, tp3_rprime_way */
 {
+    int g;
     double d[9];
     d[0] = en->tran.x - st->tran.x; d[1] = en->tran.y - st->tran.y; d[2] = en->tran.z - st->tran.z;
     d[3] = en->a - st->a; d[4] = en->b - st->b; d[5] = en->c - st->c;
     d[6] = en->u - st->u; d[7] = en->v - st->v; d[8] = en->w - st->w;
-    return tp3_rprime_leg_group(kind == TP3_IN_ARC, d);
+    g = tp3_rprime_leg_group(kind == TP3_IN_ARC, d);
+    *way = kind == TP3_IN_ARC ? 1.0 : tp3_rprime_way(d, g, turn);
+    return g;
 }
 /* contact of the blend-feed phase with the current authority: the speed v is nonpositive, or R v <= C EXACTLY (real product), and v is within a positive vLimit and the cell's V */
 static inline int rp_contact(double R, double C, double vl, const cell_t *cell, double v)
@@ -2006,7 +2011,8 @@ static uint32_t x4_entry_gates(const uint64_t *W, int head, uint64_t sid, chain_
             WU(seam->route != (int)route, (int64_t)seam->route, route) || WU(seam->er != P[TP3_X1_PR_ER], seam->er, P[TP3_X1_PR_ER]) ||
             !(PD1(isfinite(seam->feed), seam->feed) && PD(seam->feed > 0.0, seam->feed, 0.0))) return CG_X4ID;
         double target = tp3_ovr_mul(seam->feed, s); const double Ccur = target, Rseam = (seam->kind == TP3_PIECE_BLEND && seam->Rchk >= 1.0) ? seam->Rchk : 1.0;   /* the UNCHANGED Base v6 target C_cur alone starts and ends the legacy bridge */
-        if (vl > 0.0 && vl < target) target = vl;
+        const double vs = vl * seam->slide;                     /* the slider along the way of this piece; 0 = none */
+        if (vs > 0.0 && vs < target) target = vs;
         tmp->moving_x = x;
         if (!dev_mode && (WU1(parent->bridge, parent->bridge) || WU1(parent->bb, parent->bb))) return CG_X4ID; /* no new command can restart an uncompleted bridge */
         double pk = chk_bitsd(W[8]);                            /* the unavoidable peak, same expression as producer and section */
@@ -2027,10 +2033,10 @@ static uint32_t x4_entry_gates(const uint64_t *W, int head, uint64_t sid, chain_
          * word for word; the blend-feed trigger is the exact real product R * pk > C_cur (or pk above a positive vLimit). Each phase keeps its own prior authority. Since R >= 1,
          * pk > C_cur implies R * pk > C_cur: the blend-feed phase never ends before the legacy one, and each one can start without the other. */
         const int trig_legacy = pk > target;
-        const int trig_bb = !(pk <= 0.0) && (!tp3_exact_product_le(Rseam, pk, Ccur) || (vl > 0.0 && pk > vl));
+        const int trig_bb = !(pk <= 0.0) && (!tp3_exact_product_le(Rseam, pk, Ccur) || (vs > 0.0 && pk > vs));
         if (!dev_mode && (trig_legacy || trig_bb)) {
             if (WU(route != TP3_X4_ROUTE_FEED, route, TP3_X4_ROUTE_FEED) || WU(parent->er != P[TP3_X1_PR_ER], parent->er, P[TP3_X1_PR_ER]) || !PD(parent->scale > s, parent->scale, s) ||
-                (vl > 0.0 && WD(chk_bitsd(W[8]) > vl, chk_bitsd(W[8]), vl))) return CG_X4CAP;
+                (vs > 0.0 && WD(chk_bitsd(W[8]) > vs, chk_bitsd(W[8]), vs))) return CG_X4CAP;
             if (trig_legacy) { tmp->bridge = 1;                 /* the legacy phase and its authority: exactly Base v6 */
             tmp->seam_seq = seam->seq;
             tmp->prior_scale = parent->scale;
@@ -2298,7 +2304,7 @@ static uint32_t x4_rp_nonpos(double x, double v, double a, double j, double t0, 
 /* Check one monotone part of the cubic. Its closed-interval maximum is at
  * an endpoint. Only an interval with positive speed consumes a command cap. */
 static uint32_t x4_cap_interval(double x, double v, double a, double j,
-                                double t0, double end, double s, double vl,
+                                double t0, double end, double s, double slider,
                                 int route, const chain_t *t, unsigned *visits, int *bridge, int *bb)
 {
     double xa = x4_position(x, v, a, j, t0);
@@ -2366,6 +2372,7 @@ static uint32_t x4_cap_interval(double x, double v, double a, double j,
         if (WU(kc->seq < t->x4q0, kc->seq, t->x4q0) || WU(kc->seq > t->x4q1, kc->seq, t->x4q1) || WU(kc->iseq < t->x4i0, kc->iseq, t->x4i0) ||
             WU(kc->iseq > t->x4i1, kc->iseq, t->x4i1) || WU((uint64_t)kc->nmid > t->x4i1 - kc->iseq, (uint64_t)kc->nmid, t->x4i1 - kc->iseq))
             return CG_X4ID;                                     /* a chunk outside the HEAD record's sealed seq / move range: not this publication's */
+        const double vl = slider * kc->slide, vl0 = t->prior_vlim * kc->slide;      /* along the way of this piece; 0 = none */
         cap = tp3_ovr_mul(kc->feed, s);
         if (vl > 0.0 && vl < cap) cap = vl;
         if (cell && cell->V < cap) cap = cell->V;
@@ -2382,7 +2389,7 @@ static uint32_t x4_cap_interval(double x, double v, double a, double j,
              * prior authority and physical gates apply in every chunk. */
             double prior = tp3_ovr_mul(kc->feed, t->prior_scale);
             double a0 = a + j * t0, a1 = a + j * t1;
-            if (t->prior_vlim > 0.0 && t->prior_vlim < prior) prior = t->prior_vlim;
+            if (vl0 > 0.0 && vl0 < prior) prior = vl0;
             if (vl > 0.0 && vl < prior) prior = vl;
             if (WDT(!cell, "!cell: the bridge has no cell (prior scale not above 0) (prior scale, 0)", t->prior_scale, 0.0)) return CG_X4CAP;
             if (cell->V < prior) prior = cell->V;
@@ -2408,7 +2415,7 @@ static uint32_t x4_cap_interval(double x, double v, double a, double j,
                 double pcap = INFINITY;
                 if (WDT(!cellb, "!cell: the blend bridge has no cell (prior scale not above 0) (prior scale, 0)", t->bb_scale, 0.0) ||
                     WU(kc->seq < t->bb_seam, kc->seq, t->bb_seam)) return CG_X4CAP;
-                if (t->bb_vlim > 0.0) pcap = t->bb_vlim;
+                if (t->bb_vlim > 0.0) pcap = t->bb_vlim * kc->slide;
                 if (vl > 0.0 && vl < pcap) pcap = vl;
                 if (cellb->V < pcap) pcap = cellb->V;
                 if (!PDX(x4_vmax(v, a, j, t0, t1) <= pcap, x4_vmax(v, a, j, t0, t1), pcap, kc->seq, why_ci)) return CG_X4CAP;
@@ -3151,6 +3158,10 @@ static int chk_arc_geom_ok(const tp3_chunk *c, double len)
     arc = g->angle * (g->radius + 0.5 * g->spiral);
     hel = mh;
     Lc = sqrt(arc * arc + hel * hel);
+    for (i = 3; q->sync == 0 && i < TPN_NAX; i++) {            /* its way over all axes, as that of a line */
+        const double d = (i < 6 ? chk_turn : 1.0) * (g->p1.v[i] - g->p0.v[i]);
+        Lc = sqrt(Lc * Lc + d * d);
+    }
     ok = PD(fabs(Lc - g->L) <= 1e-12 * g->L + 1e-12, fabs(Lc - g->L), 1e-12 * g->L + 1e-12);         /* L recomputed from the words, the line's L rule (1e-12 relative plus 1e-12 absolute) */
     chk_arc_end(g, pe);
     for (i = 0; ok && i < TPN_NAX; i++) {                      /* the RT ring rule of tp3_ring.c (C4): GEOM_EPS + 1e-12 |p1| + the angle term on XYZ, exact linear on the other axes */
@@ -3207,7 +3218,7 @@ static void ktab_add_r(const tp3_chunk *c, int ptype, int route, int trail)
     k->nmid = c->piece.nmid;
     k->iseq = c->piece.iseq;
     k->seq = c->seq;                                            /* v15: the chunk's own seq, bound to a HEAD record's [SEQ0, SEQ1] */
-    k->bid = 0; k->Rchk = c->piece.kind == TP3_PIECE_BLEND ? chk_rcur : 1.0; k->rgrp = c->piece.kind == TP3_PIECE_BLEND ? chk_rgrp_cur : -1; k->nrg = (int)nr; for (a = 0; a < nr; a++) k->rgs0[a] = c->reg[a].s0 - ck_low;
+    k->bid = 0; k->Rchk = c->piece.kind == TP3_PIECE_BLEND ? chk_rcur : 1.0; k->slide = chk_slide; k->rgrp = c->piece.kind == TP3_PIECE_BLEND ? chk_rgrp_cur : -1; k->nrg = (int)nr; for (a = 0; a < nr; a++) k->rgs0[a] = c->reg[a].s0 - ck_low;
     k->feed = c->piece.feed;                                    /* v15: the row F of the chunk's regions (tp3g_secacc: F = the chunk's piece.feed) */
     k->route = route;
     k->er = route < 0 ? UINT64_MAX : io_er;
@@ -3336,12 +3347,12 @@ static int do_chunk(const tp3_chunk *c, tp3_chunk *out, uint32_t *cgo, int ptype
         if (ok) ok = PD(q->u0 + len <= way * (1.0 + 1e-12) + 1e-12 + 4.0 * DBL_EPSILON * fabs(c->s1), q->u0 + len, way * (1.0 + 1e-12) + 1e-12 + 4.0 * DBL_EPSILON * fabs(c->s1));   /* the piece lies in its line */
         for (i = 0; ok && i < TPN_NAX; i++)                     /* r2: the rates reach the end pose, |p0 + g L - p1| (RT's GEOM_EPS form) */
             ok = PD(fabs(g->p0.v[i] + g->g.v[i] * g->L - g->p1.v[i]) <= 1e-9 + 1e-12 * fabs(g->p1.v[i]), fabs(g->p0.v[i] + g->g.v[i] * g->L - g->p1.v[i]), 1e-9 + 1e-12 * fabs(g->p1.v[i]));
-        if (ok) {                                               /* F2: |g| = 1 in the group that defines L (feedLength: xyz, else uvw, else abc) */
+        if (ok) {                                               /* F2: |g| = 1 over all axes, one degree as long as one millimetre: the way of a move (tp3planner.c, whole_way). On a thread and a tap in the group LinuxCNC's length counts (xyz, else uvw, else abc) */
             double nx = sqrt(g->g.v[0] * g->g.v[0] + g->g.v[1] * g->g.v[1] + g->g.v[2] * g->g.v[2]);
             double nu = sqrt(g->g.v[6] * g->g.v[6] + g->g.v[7] * g->g.v[7] + g->g.v[8] * g->g.v[8]);
             double na = sqrt(g->g.v[3] * g->g.v[3] + g->g.v[4] * g->g.v[4] + g->g.v[5] * g->g.v[5]);
-            double n = nx * g->L > 1e-9 ? nx : (nu * g->L > 1e-9 ? nu : na);   /* feedLength's own thresholds, on d = g L */
-            if (q->kind == TP3_PIECE_LINE && q->sync == 0 && nx < 1e-3 && nu < 1e-3 && fabs(na - 1.0) <= 1e-9) n = na;     /* a turn with a linear part below a thousandth of it (mm or inch for each degree) may be measured by the turn: the limits of every axis are checked with its own rate either way */
+            double n = nx * g->L > 1e-9 ? nx : (nu * g->L > 1e-9 ? nu : na);   /* LinuxCNC's own thresholds, on d = g L */
+            if (q->kind == TP3_PIECE_LINE && q->sync == 0) n = sqrt(nx * nx + nu * nu + chk_turn * na * chk_turn * na);
             ok = PD(fabs(n - 1.0) <= 1e-9, fabs(n - 1.0), 1e-9);
         }
         if (ok && q->kind == TP3_PIECE_TAP) ok = PD(q->u0 == 0.0, q->u0, 0.0) && PD(len >= way * (1.0 - 1e-12) - 1e-12 - 4.0 * DBL_EPSILON * fabs(c->s1), len, way) && PU(q->sync == TP3_SYNC_POSITION, (int64_t)q->sync, TP3_SYNC_POSITION) && PU(q->stop_end == 1 && q->seg_end == 1, (int64_t)q->stop_end, 1u) && PU(q->nmid == 0, (int64_t)q->nmid, 0u) && PU(c->nreg == 1, (int64_t)c->nreg, 1u) && PD(q->feed > 0.0, q->feed, 0.0);
@@ -3400,6 +3411,31 @@ static int do_chunk(const tp3_chunk *c, tp3_chunk *out, uint32_t *cgo, int ptype
             c = &low;
         }
         if (cell_sec_set && chunk_sec(c->seq) == cell_sec && ncell > 0u && chk_cells_cover(cells[0].s0, cells[ncell - 1u].s1, c->s0, c->s1)) covered = 1;   /* v28: never against another section's cells */
+        chk_rcur = 0.0; chk_slide = 1.0; chk_rgrp_cur = -1;
+        if (online) {                                           /* the feed word against the PROGRAM'S (the authenticated intake records of the moves under the piece), and R from the PUBLISHED words; no bound, no seal */
+            const tpn_geom *g = &q->geom;
+            const double turn = q->sync ? 1.0 : chk_turn;       /* a thread, a tap and a move with a feed per revolution keep the length LinuxCNC counts */
+            static const double none[3] = { HUGE_VAL, HUGE_VAL, HUGE_VAL };
+            tp3_rp_caps k = { 0.0, 0.0, 1.0 };
+            double r[TPN_NAX];
+            chk_poly pl;
+            int rrc;
+            for (i = TP3_RP_GRP_ABC; i >= TP3_RP_GRP_XYZ; i--) if (io_own[i] < HUGE_VAL) chk_rgrp_cur = i;
+            if (q->kind == TP3_PIECE_BLEND) {
+                chk_poly_of(q, &pl);
+                rrc = tp3_rprime_caps(pl.c, pl.deg, pl.H, 0, io_F, turn, q->feed, &k);
+            } else {
+                memcpy(r, g->g.v, sizeof r);
+                if (q->kind == TP3_PIECE_ARC) r[0] = tp3_rprime_arc_rate(g->angle, g->radius, g->spiral, g->rHelix.x, g->rHelix.y, g->rHelix.z, g->L);
+                rrc = tp3_rprime_caps(0, 0, 0.0, r, q->kind == TP3_PIECE_ARC ? io_own : none, turn, q->feed, &k);        /* a line: io_ask says it */
+            }
+            if (chk_rgrp_cur < 0) rrc = TP3_RP_BAD_INPUT;
+            if (WUT(rrc != TP3_RP_OK, "the piece's |r'| enclosure is unusable (words: feed group, bound code; group 9 = no authenticated intake record): it cannot seal without it", (uint64_t)(chk_rgrp_cur < 0 ? 9 : chk_rgrp_cur), (uint64_t)rrc)) cg |= CG_GEOM;
+            else {
+                if (WDT(!(q->feed <= fmin(k.word, io_ask) * (1.0 + 1e-6)), "the feed word of the piece is above the program's feed (feed word, highest allowed)", q->feed, fmin(k.word, io_ask))) cg |= CG_GEOM;     /* a millionth: moves of one circle whose feeds the planner takes as one (TP3_CAP_JOIN) */
+                chk_rcur = k.R; chk_slide = k.slide;
+            }
+        }
         const int nc0 = covered ? near_cell(c->s0) : 0; const double nc_s = c->s1 + near_reach();      /* the cells and edges below run from nc0 to the last one that starts at or below nc_s */
         if (q->kind == TP3_PIECE_LINE || q->kind == TP3_PIECE_ARC || q->kind == TP3_PIECE_TAP) {   /* + TAP; an ARC is certified like a line, with its own bounds G, G1, G2 (CERT_GEO) */
 #define CERT_GEO(Vv, Av, Jv) (q->kind == TP3_PIECE_ARC ? cert_arcb((Vv), (Av), (Jv), gG, gG1, gG2, av, aa, aj) : cert_one((Vv), (Av), (Jv), q->geom.g.v, av, aa, aj))
@@ -3419,13 +3455,6 @@ static int do_chunk(const tp3_chunk *c, tp3_chunk *out, uint32_t *cgo, int ptype
         } else {                                                /* the blend's regions (both bands) and every cell over it, against the checker's own enclosure; sigma = s - s0 (u0 = 0) */
             chk_poly pl;
             chk_poly_of(q, &pl);
-            chk_rcur = 0.0; chk_rgrp_cur = -1;
-            if (online) {                                       /* R from the PUBLISHED words, in the group of the authenticated intake records; no bound, no seal */
-                double Rb = 0.0;
-                int rrc = io_bgrp >= 0 ? TP3_RP_BOUND_DEG(pl.c, pl.deg, pl.H, io_bgrp, &Rb) : TP3_RP_BAD_INPUT;   /* by the published degree: 5 = the quintic bound (rows 0..5), 7 = the septic hodograph enclosure under -DTP3_TEST_ADMIT_DEG7 only, anything else (and 7 in production) = TP3_RP_BAD_INPUT: a bound never reads rows its degree does not own */
-                if (WUT(rrc != TP3_RP_OK, "the blend's |r'| enclosure is unusable (words: feed group, bound code; group 9 = no authenticated intake group): a blend cannot seal without it", (uint64_t)(io_bgrp < 0 ? 9 : io_bgrp), (uint64_t)rrc)) cg |= CG_GEOM;
-                else { chk_rcur = Rb; chk_rgrp_cur = io_bgrp; }
-            }
             for (i = 0; i < c->nreg; i++) {
                 double sa = c->reg[i].s0 - c->s0 - sl, sb = (i + 1 < c->nreg ? c->reg[i + 1].s0 : c->s1) - c->s0 + sl;
                 if (!blend_dem(&pl, sa, sb, c->reg[i].V, c->reg[i].A, c->reg[i].J, av, aa, aj)) cg |= CG_CERT;
@@ -3890,7 +3919,15 @@ static uint32_t intake_of(uint64_t iseq, uint64_t ep, int *ptype, double *start,
         io_route = io_route == -2 ? rt : (io_route == rt ? rt : -1);
     }
     *ptype = r.planner_type;
-    io_kind_last = r.kind; io_grp_last = rp_leg_group(r.kind, &r.start, &r.end);
+    io_kind_last = r.kind;
+    if (!cg) {
+        double way;
+        const int g = rp_leg_group(r.kind, &r.start, &r.end, chk_turn, &way);
+        const double own = r.sync && r.sync != TP3_SYNC_POSITION ? 0.0 : r.vel;         /* a move that follows the measured spindle speed has no feed word */
+        io_own[g] = fmin(io_own[g], own);
+        if (r.kind != TP3_IN_ARC) io_ask = fmin(io_ask, r.sync ? own : own * way);
+        io_F[g] = fmin(io_F[g], r.sync ? own : tp3_rprime_feed(r.vel, r.fword * chk_turn));
+    }
     io_tol = r.tolerance; io_etol = r.ang_tolerance;
     io_end[0] = r.end.tran.x; io_end[1] = r.end.tran.y; io_end[2] = r.end.tran.z; io_end[3] = r.end.a; io_end[4] = r.end.b; io_end[5] = r.end.c; io_end[6] = r.end.u; io_end[7] = r.end.v; io_end[8] = r.end.w;
     if (start) { start[0] = r.start.tran.x; start[1] = r.start.tran.y; start[2] = r.start.tran.z; start[3] = r.start.a; start[4] = r.start.b; start[5] = r.start.c; start[6] = r.start.u; start[7] = r.start.v; start[8] = r.start.w; }
@@ -3974,7 +4011,7 @@ static int chunks_online(void)                                  /* 1 = cut by th
         why_reset();                                            /* text only (the intake records below belong to this chunk's judgment) */
         (void)WUT(!sumok, "chunks_online: unreadable chunk (bad checksum) with idx >= ck_flush_below: not proven written before RT's reset, refused (words: idx, ck_flush_below = Seg-C prod captured before RT's epoch was first seen to change; 0 = none)", idx, ck_flush_below);   /* reached only when the discard above did not hold: the checksum failure refuses in do_chunk, this names the provenance part */
         io_route = -2;                                          /* v15: the route of THIS chunk's moves, folded by intake_of below */
-        io_succ_arc = 0;                                        io_bgrp = io_bgrp1 = -1;
+        io_succ_arc = 0; io_ask = io_own[0] = io_own[1] = io_own[2] = io_F[0] = io_F[1] = io_F[2] = HUGE_VAL;
         if (c.piece.kind == TP3_PIECE_LINE || c.piece.kind == TP3_PIECE_ARC || c.piece.kind == TP3_PIECE_TAP) {   /* + TAP, its record is a TAP record (want 3); (X-1): + ARC: every record of the piece is an ARC record (want 2), a line's are LINE records (want 0) */
             const int wk = c.piece.kind == TP3_PIECE_ARC ? 2 : c.piece.kind == TP3_PIECE_TAP ? 3 : 0;                  /* every iseq the piece spans (iseq .. iseq + nmid), the stricter planner_type wins (1 over 0), a missing record refuses */
             double st[TPN_NAX];
@@ -3983,7 +4020,7 @@ static int chunks_online(void)                                  /* 1 = cut by th
             if (nk == 0u && !ib) { for (kk = 0; kk < TPN_NAX; kk++) first_start[kk] = st[kk]; have_first_start = 1; }   /* r2a B3: the first chunk of an RT epoch starts at its intake record's start (= RT's anchor) */
             for (kk = 1; kk <= nm; kk++) { ib |= intake_of(c.piece.iseq + (uint64_t)kk, ep, &pt, 0, wk); if (pt == 1) ptype = 1; }
         } else if (c.piece.kind == TP3_PIECE_BLEND && run_here(&c.piece)) {
-            /* it lies on the moves iseq .. iseq + nmid as a straight run does: each has a LINE record, all of one feed group. And it passes the end of every one of them within the tolerance */
+            /* it lies on the moves iseq .. iseq + nmid as a straight run does: each has a LINE record. And it passes the end of every one of them within the tolerance */
             int pt = 0, kk, nm = c.piece.nmid < 0 ? 0 : (c.piece.nmid > TP3_PIECE_MIDS ? TP3_PIECE_MIDS : c.piece.nmid);
             chk_poly bp;
             double off;
@@ -3991,18 +4028,15 @@ static int chunks_online(void)                                  /* 1 = cut by th
             for (kk = 0; kk <= nm; kk++) {
                 ib |= intake_of(c.piece.iseq + (uint64_t)kk, ep, &pt, 0, 0);
                 ptype = kk == 0 ? pt : (pt == 1 ? 1 : ptype);
-                if (kk == 0) io_bgrp1 = io_grp_last;
-                if (WUT(io_grp_last != io_bgrp1, "the moves under one piece of a run have different feed groups (group, that of the first)", (int64_t)io_grp_last, (int64_t)io_bgrp1)) ib |= CG_INTAKE;
                 if (kk == nm) break;
                 off = run_beside(&bp, c.piece.mid_s[kk] - c.s0);
                 if (WDT(!(off <= 1.0 + 1e-6 + 1e-9 / io_tol), "a piece of a run passes the end of a programmed line farther away than the tolerance (distance in tolerances, 1)", off, 1.0)) ib |= CG_GEOM;
             }
-            io_bgrp = tp3_rprime_blend_group(io_bgrp1, io_bgrp1);
         } else if (c.piece.kind == TP3_PIECE_BLEND) {            /* the blend's planner_type: its own record (the successor, tp3planner emit(r->iseq, BLEND)) and iseq - 1 (the predecessor); a missing one refuses */
             int pt = 0;
             ib = intake_of(c.piece.iseq, ep, &ptype, 0, 1);
-            io_succ_arc = io_kind_last == TP3_IN_ARC; io_bgrp1 = io_grp_last;               /* the successor move is an arc: the blend ends on its curvature */
-            if (c.piece.iseq > 0u) { ib |= intake_of(c.piece.iseq - 1u, ep, &pt, 0, 1); if (pt == 1) ptype = 1; io_bgrp = tp3_rprime_blend_group(io_grp_last, io_bgrp1); }
+            io_succ_arc = io_kind_last == TP3_IN_ARC;               /* the successor move is an arc: the blend ends on its curvature */
+            if (c.piece.iseq > 0u) { ib |= intake_of(c.piece.iseq - 1u, ep, &pt, 0, 1); if (pt == 1) ptype = 1; }
             else { ib |= CG_INTAKE; why_u1(__LINE__, "a blend at iseq 0 has no predecessor intake record (iseq)", c.piece.iseq); }   /* text in the braces only */
         }
         v = do_chunk(&c, &out, &cg, ptype, ib);
@@ -4648,6 +4682,7 @@ int main(int argc, char **argv)
             return 2;
         }
     }
+    chk_turn = 1.0 / tp3_ini_unit_mm();
     if (!have_n) { fprintf(stderr, "tp3chk: -N n is required (the declared stop period 1 .. 24, no default): INVALID\n"); return 2; }
     if (!have_p) { fprintf(stderr, "tp3chk: -P us or --period-ns 333333 is required (the servo period of the run, no default): INVALID\n"); return 2; }
     if (cycle_us < 100 || cycle_us > 100000 || prio < 1 || prio > 98) { fprintf(stderr, "tp3chk: -c 100 .. 100000 us, -p 1 .. 98\n"); return 2; }

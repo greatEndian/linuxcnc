@@ -53,28 +53,6 @@ int tp3g_path_der(const tp3_piece *q, double u, tp3g_der *o)
     return 0;
 }
 
-int tp3g_path_plain(const tp3_piece *q)
-{
-    const unsigned axes = tp3g_path_axes(q);
-    const double end = q->kind == TP3_PIECE_BLEND ? q->blend.H : q->geom.L;
-    int i, k;
-
-    if (axes & 0x38u)                                           /* A B C */
-        return 0;
-    for (k = 0; (axes & 0x1c0u) && k <= 4; k++) {               /* U V W: at both ends, in the middle and at the quarters */
-        tp3g_der d;
-        double way;
-
-        if (!tp3g_path_der(q, end * k / 4, &d))
-            return 0;
-        way = fmax(1.0, sqrt(d.r1[0] * d.r1[0] + d.r1[1] * d.r1[1] + d.r1[2] * d.r1[2])) * (1.0 + 1e-6);
-        for (i = 6; i < TPN_NAX; i++)
-            if (fabs(d.r1[i]) > way)
-                return 0;
-    }
-    return 1;
-}
-
 unsigned tp3g_path_axes(const tp3_piece *q)
 {
     unsigned m = 0u;

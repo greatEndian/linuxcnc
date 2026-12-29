@@ -271,13 +271,13 @@ static job_t job;
 #define TP3P_ROWCAP ((int)TP3_X1_WIN - 4)
 _Static_assert((TP3G_SEC_ROWS & (TP3G_SEC_ROWS - 1)) == 0 && TP3G_CELLS_CAP == TP3G_SEC_ROWS, "ring index mask");
 #define TP3P_OG ((unsigned)FIFO_ROWS)   /* the producer's own step list for the machine's row: start x of each published grid */
-typedef struct { tp3g_ho_job j; uint64_t chunk_prod, ev_chunk, ev_post; int ncells; unsigned char cells[TP3G_CELLS_CAP][TP3G_CELL_BYTES]; double rowR[TP3G_SEC_ROWS]; int rowR_on; int open, nfinal; _Atomic int avail, closed; uint64_t rowq[TP3G_SEC_ROWS], rowi[TP3G_SEC_ROWS];
+typedef struct { tp3g_ho_job j; uint64_t chunk_prod, ev_chunk, ev_post; int ncells; unsigned char cells[TP3G_CELLS_CAP][TP3G_CELL_BYTES]; tp3_rp_row rowR[TP3G_SEC_ROWS]; int rowR_on; int open, nfinal; _Atomic int avail, closed; uint64_t rowq[TP3G_SEC_ROWS], rowi[TP3G_SEC_ROWS];
     uint8_t rowz[TP3G_SEC_ROWS];    /* 1 = a planned stop inside the job at this row's end */
     _Atomic int tail, fholder; int mrow, elast, by_rows, taken, cells_out; uint64_t cq0; uint64_t og_g[TP3P_OG]; double og_x[TP3P_OG]; uint32_t og_f[TP3P_OG];   /* og_f = the frame og_x is in. : floor, its holder, machine row, step list; of an open job, whichever run it is: taken = closed and every row taken over, cells_out = cells sent so far (0: the HEAD has not sent them yet) */
     uint64_t bh_open, bh_close, bh_prod, hd[TP3G_SEC_ROWS];                   /* the planner's digest, its value at the close, the producer's; hd = the digest of a start record (TP3_X1_PR_ROWS) over all rows up to this one */
     double ws1; uint32_t wf, fr; uint64_t fq, fc_sid[4], fc_g[4]; unsigned nfc;     /* THE ZERO POINT OF A LONG PATH GOES ALONG (tp3_frame.h). ws1, wf: the end of the last row taken over as it came, and its frame; fr: the frame of all
                                          * positions of this job here (rows, s_end) and of every step built from now on; fq: the chunk of the first row that came in frame fr; fc: the last changes of fr, each behind step fc_g of publication fc_sid */
-} hjob_t;   /* rowR = the private |r'| bound of each row of the copied job (producer thread reads it only after the job_state release) */
+} hjob_t;   /* rowR = the private |r'| bound and the factor of the slider of each row of the copied job (producer thread reads it only after the job_state release) */
 static hjob_t hjob;
 #define RR_LO(v) ((void)0)
 static int job_kind;
@@ -1100,8 +1100,10 @@ static double own_cap(const run_t *r, double x)
     int i = atomic_load_explicit(&hjob.tail, memory_order_relaxed);
     while (i < j->n - 1 && x >= j->rows[TP3P_RM(i)].s1) i++;
     i = (int)TP3P_RM(i);
-    double cap = tp3_k7rup_cap(tp3_ovr_mul(j->rowF[i], r->x4s), ((j == &hjob.j && hjob.rowR_on) ? hjob.rowR[i] : 1.0), TP3_K7RUP_M);       /* as the section's fold */
-    if (r->x4vlim > 0 && r->x4vlim < cap) cap = r->x4vlim;
+    const tp3_rp_row *b = hjob.rowR_on ? hjob.rowR : NULL;
+    const double vl = tp3_rp_slider(b, i, r->x4vlim);
+    double cap = tp3_k7rup_cap(tp3_ovr_mul(j->rowF[i], r->x4s), tp3_rp_bound(b, i), TP3_K7RUP_M);       /* as the section's fold */
+    if (vl > 0 && vl < cap) cap = vl;
     if (!run_axes(r) && j->rows[i].V < cap) cap = j->rows[i].V;
     return cap;
 }
@@ -4496,7 +4498,7 @@ int tp3_prod_tail(int *holder)
 /* A FEED CHANGE OR A RESTART IN AN OPEN JOB. The second generator goes on from the last published state, as in a closed job; after a hold, a pause or feed 0 the job goes on from the rest. Either way the generator
  * gets a copy of the job's rows from two rows before that state on, counted from 0 there: so it is for the generator an open job like every other one, only that it does not start at its row 0; r->lo = the job row that is its row 0. Copied are the rows it may drive on (open_reach: about as many as realtime holds). */
 static tp3g_ho_job view_job[2];
-static double view_R[2][TP3G_SEC_ROWS];
+static tp3_rp_row view_R[2][TP3G_SEC_ROWS];
 static int view_of(const run_t *r)
 {
     return r == &gens[1].r;
@@ -5348,9 +5350,11 @@ static int refold_route(run_t *r, const uint64_t *w)
         return 1;
     }
     const int at = i; i = (int)TP3P_RM(i);
-    double cap = tp3_k7rup_cap(tp3_ovr_mul(j->rowF[i], scale), ((j == &hjob.j && hjob.rowR_on) ? hjob.rowR[i] : 1.0), TP3_K7RUP_M), prior = tp3_rp_cap(tp3_ovr_mul(j->rowF[i], head), ((j == &hjob.j && hjob.rowR_on) ? hjob.rowR[i] : 1.0));
-    if (vcap > 0.0 && vcap < cap) cap = vcap;
-    if (head_vl > 0.0 && head_vl < prior) prior = head_vl;
+    const tp3_rp_row *b = hjob.rowR_on ? hjob.rowR : NULL;
+    const double vl1 = tp3_rp_slider(b, i, vcap), vl0 = tp3_rp_slider(b, i, head_vl);
+    double cap = tp3_k7rup_cap(tp3_ovr_mul(j->rowF[i], scale), tp3_rp_bound(b, i), TP3_K7RUP_M), prior = tp3_rp_cap(tp3_ovr_mul(j->rowF[i], head), tp3_rp_bound(b, i));
+    if (vl1 > 0.0 && vl1 < cap) cap = vl1;
+    if (vl0 > 0.0 && vl0 < prior) prior = vl0;
     const int axes = run_axes(r);
     const double V = axes ? HUGE_VAL : j->rows[i].V;
     if (V < cap) cap = V;
@@ -6975,7 +6979,7 @@ static uint64_t post_next; static int post_whole; static const uint64_t *post_ro
 /* see tp3_prod.h. Order: ARG, the live identity (SID), the slot (as tp3_prod_post: CAS 0 -> 4, else -1), the COPY, then tp3g_cells_of_job on the
  * copy (the whole validation of exactly the words the producer will use); a refusal empties the slot again and nothing is published or recorded. No allocation,
  * no wait, no stdio (the planner thread) */
-int tp3_prod_post_job(const tp3g_ho_job *j, const double *rowR, uint64_t chunk_prod, uint64_t ev_chunk)
+int tp3_prod_post_job(const tp3g_ho_job *j, const tp3_rp_row *rowR, uint64_t chunk_prod, uint64_t ev_chunk)
 {
     int expect = 0, rc, n = 0;
     if (!j) {
@@ -6992,7 +6996,7 @@ int tp3_prod_post_job(const tp3g_ho_job *j, const double *rowR, uint64_t chunk_p
     if (rowR) {                         /* the private bound, validated whole before anything is published: n finite words, each >= 1 */
         int q;
         for (q = 0; q < j->n && q < TP3G_SEC_ROWS; q++) {
-            if (!(rowR[q] >= 1.0) || !(rowR[q] <= 1.7976931348623157e308)) {
+            if (!(rowR[q].R >= 1.0) || !(rowR[q].R <= 1.7976931348623157e308)) {
                 atomic_store_explicit(&job_state, 0, memory_order_release);      /* refused: the slot is empty again */
                 return TP3P_JR_ARG;
             }
@@ -7041,7 +7045,7 @@ int tp3_prod_post_job(const tp3g_ho_job *j, const double *rowR, uint64_t chunk_p
  * the slot reservation); tp3_prod_append copies further rows beside them and then publishes the count (release); tp3_prod_close publishes the close after the last rows.
  * All three are the planner thread only, and the last two accept only the posted job, the exact contiguous frontier and a job not yet closed. The producer reads rows
  * below the published count only. 0 = accepted. */
-int tp3_prod_post_open(const tp3g_ho_job *j, const double *rowR, const uint64_t *rowq, const uint64_t *rowi, const uint8_t *rowz, uint64_t chunk_prod, uint64_t chunk_next, uint64_t ev_chunk, int whole)
+int tp3_prod_post_open(const tp3g_ho_job *j, const tp3_rp_row *rowR, const uint64_t *rowq, const uint64_t *rowi, const uint8_t *rowz, uint64_t chunk_prod, uint64_t chunk_next, uint64_t ev_chunk, int whole)
 {
     int rc;
     if (!j || !rowR || !rowq || !rowi || !rowz || j->n < 1 || j->n > TP3G_SEC_ROWS)
@@ -7057,7 +7061,7 @@ static int open_job_is(uint64_t sid)
 {
     return hjob.open && hjob.j.sid == sid && !atomic_load_explicit(&hjob.closed, memory_order_relaxed);
 }
-int tp3_prod_append(uint64_t sid, int from, int n, const tp3g_row *rows, const double *rowF, const double *rowR, const uint64_t *rowq, const uint64_t *rowi, const uint8_t *rowz)
+int tp3_prod_append(uint64_t sid, int from, int n, const tp3g_row *rows, const double *rowF, const tp3_rp_row *rowR, const uint64_t *rowq, const uint64_t *rowi, const uint8_t *rowz)
 {
     int k;
     if (!open_job_is(sid))

@@ -34,10 +34,17 @@
 #define TP3_RUN_NARROW 16       /* places between the points where it had to be narrower */
 #define TP3_RUN_VIEW 4          /* pieces that are made faster together. More of them bring next to nothing (desk model: 3 to 8 within 3 % of the time), and the start of the curve waits for them */
 
+typedef struct {                /* how fast a line may go */
+    double feed;                /* along its way: its feed as programmed, */
+    double want;                /* and the highest speed it may be wanted for, its feed with the highest feed override; both no faster than its own limit */
+    double prog, top;           /* the two for what the program's F counts, across lines (tp3_rprime_feed); HUGE_VAL = no such rule, or all is 1 */
+    int grp;                    /* F counts 0 X Y Z, 1 U V W, 2 A B C; */
+    int all;                    /* 1 = that is all of the way */
+} tp3_rfeed;
+
 typedef struct {
     double s, L;                /* where the line begins along the run, its length */
-    double feed;                /* its feed as programmed */
-    double want;                /* the highest speed it may be wanted for: its feed with the highest feed override */
+    tp3_rfeed f;
     tpn_vec p, t;               /* its start, its direction per unit of way */
     tpn_vec k;                  /* bend of the flat arc that stands for it, 0 = the line itself */
     tpn_vec r;                  /* what is left of the corner at its end */
@@ -57,7 +64,6 @@ typedef struct {
     tpn_vec w;                  /* 1 / tolerance of every axis */
     tpn_axlim ax;
     double reach;               /* the widest average there is */
-    int grp;                    /* the axes the way is measured in: 0 X Y Z, 1 U V W, 2 A B C */
     tp3_rknot at;               /* the place up to which the curve is out */
     tp3_rknot raw;              /* the place up to which the average is laid */
     tp3_rknot pl[TP3_RUN_VIEW + 1];     /* the places between them, both with them: pl[0] = at, pl[npl] = raw */
@@ -78,10 +84,10 @@ typedef struct {                /* one piece: from s0 to s1 along the run */
 typedef struct { unsigned long runs, lines, pieces, halved, narrowed, tries, failed, windows, faster; double off; } tp3_run_stats_t;
 extern tp3_run_stats_t tp3_run_stats;
 
-/* begin a run at the point p, along t (per unit of way), L to the first programmed point; feed and want as in tp3_rline, grp as in tp3_run; w: 1 / tolerance per axis; reach: mm */
-void tp3_run_begin(tp3_run *r, const tpn_vec *p, const tpn_vec *t, double L, double feed, double want, int grp, const tpn_vec *w, const tpn_axlim *ax, double reach);
+/* begin a run at the point p, along t (per unit of way), L to the first programmed point; w: 1 / tolerance per axis; reach: mm */
+void tp3_run_begin(tp3_run *r, const tpn_vec *p, const tpn_vec *t, double L, const tp3_rfeed *f, const tpn_vec *w, const tpn_axlim *ax, double reach);
 /* the next line. 0, or -1: no room, the run has to be ended first */
-int tp3_run_add(tp3_run *r, const tpn_vec *p, const tpn_vec *t, double L, double feed, double want);
+int tp3_run_add(tp3_run *r, const tpn_vec *p, const tpn_vec *t, double L, const tp3_rfeed *f);
 /* nothing follows: the run ends on its last line, `on` behind its start */
 void tp3_run_end(tp3_run *r, double on);
 /* the next piece: 1 = *o is one, 0 = more lines are needed (or the run is out to its end), -1 = there is none (counted; a fault of this file) */

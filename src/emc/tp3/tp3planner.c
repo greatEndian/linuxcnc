@@ -310,7 +310,6 @@ static struct {
     double mid_u[TP3_PIECE_MIDS];
     int mid_pt[TP3_PIECE_MIDS];  /* planner_type of the move ending at each mid_u */
     struct timespec since;      /* when the latest move arrived */
-    int grp;                    /* the feed group (TP3_RP_GRP_*) of the latest move, from its PROGRAMMED words (before snapping, translation, coalescing) */
     tp3_kparts kp;              /* np > 1 = a line with a set for every part; it is not part of a run, and bm.lim, bm.lim2 are those of its last part */
 } pend;
 
@@ -326,7 +325,7 @@ _Static_assert(TP3_RUN_HELD >= 2 * TP3_RUN_LINES && TP3_RUN_HELD + 8 * TP3_PIECE
 typedef struct {
     tp3_rpiece o;
     tp3_run_six six;
-    double feed, step, top;     /* step: way per program line around it; top: the highest speed it gets for that (pace_top) */
+    double F[3], ask, step, top;        /* F: the lowest programmed feed of its lines by the group they count (tp3_rprime_feed); ask: the lowest speed one of them asks for along its own way; step: way per program line around it; top: the highest speed it gets for that (pace_top) */
     int pt, place;              /* place: that of its first sixth in rnx.at, rnx.cap */
 } run_wait;
 static struct {
@@ -337,11 +336,10 @@ static struct {
     int closed;                 /* the run is known to its end */
     unsigned wa, wb;            /* the pieces that wait: wait[wa .. wb - 1], a ring */
     int np;                     /* the places so far: the middles of the sixths of its pieces along the run, and the highest speed there */
-    int grp;                    /* feed group, as tp3_rprime_blend_group */
     uint64_t iseq0;             /* the record of its first line */
     double ends;                /* where it ends on the held line */
-    double vreq[TP3_RUN_LINES], feed[TP3_RUN_LINES];
-    int pt[TP3_RUN_LINES];
+    double vreq[TP3_RUN_LINES], prog[TP3_RUN_LINES];
+    int grp[TP3_RUN_LINES], pt[TP3_RUN_LINES];
     double at[RUN_PLACES], cap[RUN_PLACES];
     run_wait wait[TP3_RUN_WAIT];
 } rnx;
@@ -374,13 +372,14 @@ static struct {
  * (move iseq, kind BLEND, checksum): the chunk is published later than it is made, in order, and the hand-off finds its bound here. NOT on the wire, NOT in any digest: the
  * checker derives its own R from the published words. Under -DTP3_MUTANT_E_PRODUCER_OFF every R stored here is 1.0 (the producer caps are off, the checker is not) */
 #define RP_QN 64u
-typedef struct { uint64_t iseq; uint32_t sum; int grp; double R; int used; } rp_ent;
+typedef struct { uint64_t iseq; uint32_t sum; double F[3], R; int used; } rp_ent;     /* F: the programmed feeds under it by the group they count, as tp3_rprime_caps */
 static rp_ent rp_q[RP_QN];
 static unsigned rp_qn;
-static void rp_put(uint64_t iseq, uint32_t sum, int grp, double R)
+static void rp_put(uint64_t iseq, uint32_t sum, const double *F, double R)
 {
     rp_ent *e = &rp_q[rp_qn++ % RP_QN];
-    e->iseq = iseq; e->sum = sum; e->grp = grp; e->R = R; e->used = 1;
+    e->iseq = iseq; e->sum = sum; e->R = R; e->used = 1;
+    memcpy(e->F, F, sizeof e->F);
 }
 static const rp_ent *rp_find(const tp3_chunk *c)
 {
@@ -390,13 +389,51 @@ static const rp_ent *rp_find(const tp3_chunk *c)
     return NULL;
 }
 /* the feed group of one intake record's PROGRAMMED displacement (end - start, nine words X Y Z A B C U V W): an arc is XYZ, a line / tap the first of XYZ, UVW, ABC with a norm > 1e-9 */
-static int rp_leg_group(int kind, const EmcPose *st, const EmcPose *en)
+static int rp_leg_group(int kind, const EmcPose *st, const EmcPose *en, double turn, double *way)        /* way: of a line, tp3_rprime_way */
 {
+    int g;
     double d[9];
     d[0] = en->tran.x - st->tran.x; d[1] = en->tran.y - st->tran.y; d[2] = en->tran.z - st->tran.z;
     d[3] = en->a - st->a; d[4] = en->b - st->b; d[5] = en->c - st->c;
     d[6] = en->u - st->u; d[7] = en->v - st->v; d[8] = en->w - st->w;
-    return tp3_rprime_leg_group(kind == TP3_IN_ARC, d);
+    g = tp3_rprime_leg_group(kind == TP3_IN_ARC, d);
+    *way = kind == TP3_IN_ARC ? 1.0 : tp3_rprime_way(d, g, turn);
+    return g;
+}
+
+/* THE WAY OF A MOVE IS ITS LENGTH OVER ALL AXES, one degree of A B C as long as one millimetre (the measure of the controls that count turning axes into the way: FGREF of a Sinumerik, unless a program gives another radius). LinuxCNC's length
+ * is X Y Z, else U V W, else A B C: with that one an axis can go thousands of degrees on next to no way, the path turns back where X does although A goes on, and the unit changes from millimetres to degrees and back at a line that turns A
+ * alone. The feed goes on counting what LinuxCNC counts (tp3_rprime_caps). A thread keeps LinuxCNC's length: its pitch is along that one */
+static void whole_way(tpn_geom *g)      /* where LinuxCNC's length is that one already nothing is touched */
+{
+    tpn_vec d;
+    double xyz = 0.0, others = 0.0, all;
+    int i;
+    for (i = 0; i < TPN_NAX; i++) {
+        const double w = d.v[i] = g->p1.v[i] - g->p0.v[i];
+        if (i < 3) {
+            xyz += w * w;
+        } else {
+            others += (i < 6 ? tp3_way_turn * tp3_way_turn : 1.0) * w * w;
+        }
+    }
+    all = sqrt((g->type == TPN_ARC ? g->L * g->L : xyz) + others);
+    if (others == 0.0 || all == g->L) {
+        return;
+    }
+    g->L = all;
+    for (i = g->type == TPN_ARC ? 3 : 0; i < TPN_NAX; i++) {
+        g->g.v[i] = d.v[i] / all;
+    }
+}
+
+/* the rates of a line or an arc for tp3_rprime_caps. The words of an arc have none for X Y Z: what these go together stands for them */
+static void way_rates(const tpn_geom *g, double *a)
+{
+    memcpy(a, g->g.v, sizeof g->g.v);
+    if (g->type == TPN_ARC) {
+        a[0] = tp3_rprime_arc_rate(g->angle, g->radius, g->spiral, g->rHelix.x, g->rHelix.y, g->rHelix.z, g->L);
+    }
 }
 
 static double elapsed(const struct timespec *t0)
@@ -1784,7 +1821,7 @@ static void gw_hold_set(const tp3g_secwire_sec *s, uint64_t pub, uint64_t ev)
  * e must be the last closed section's iseq_last + 1, else GW_R_TERM (as before). It is not latched: a drained queue inside a program (a Task wait) that meets it exactly is a
  * lawful pause; one that does not is TERM, as before. */
 #define GW_FIFO_CAP ((2u * TP3_RING_SLOTS + 1u) < TP3_JOB_KSPAN ? (2u * TP3_RING_SLOTS + 1u) : TP3_JOB_KSPAN)   /* 1023 */
-typedef struct { tp3g_ho_job j; uint64_t pub, ev, dig, mdig; double rowR[TP3G_SEC_ROWS]; uint64_t rdig; uint32_t q[TP3G_SEC_ROWS], m[TP3G_SEC_ROWS]; uint8_t z[TP3G_SEC_ROWS]; } gw_fent;   /* q, m: chunk and last move of each row, counted from the section's first */   /* mdig = gw_mdigest of the identity words at copy time, re-checked at post. : rowR = the private |r'| bound of each row (1.0 for a non-blend row), rdig its own FNV, beside the job, never inside it */
+typedef struct { tp3g_ho_job j; uint64_t pub, ev, dig, mdig; tp3_rp_row rowR[TP3G_SEC_ROWS]; uint64_t rdig; uint32_t q[TP3G_SEC_ROWS], m[TP3G_SEC_ROWS]; uint8_t z[TP3G_SEC_ROWS]; } gw_fent;   /* q, m: chunk and last move of each row, counted from the section's first */   /* mdig = gw_mdigest of the identity words at copy time, re-checked at post. : rowR = the private |r'| bound of each row (1.0 for a non-blend row), rdig its own FNV, beside the job, never inside it */
 static gw_fent *gw_fifo;                /* GW_FIFO_CAP entries, calloc at the hook's start */
 static struct { int on, rows; uint64_t seq0, ev, sid; } gw_open;   /* the posted open job being appended */
 static uint64_t gw_fhead, gw_ftail;     /* monotonic counts; slot = count % GW_FIFO_CAP; tail - head <= GW_FIFO_CAP */
@@ -1955,17 +1992,17 @@ static uint64_t gw_mdigest(const tp3g_ho_job *j)
 }
 
 /* flush_outbox, -G only: one chunk, already published */
-/* the per-row |r'| bound of the OPEN section, in the order of the wire accumulator's regions (one entry per actual region, the chunk's R for every region of it) */
-static double gw_rr[TP3G_SEC_ROWS];
+/* the per-row |r'| bound of the OPEN section with the factor of the slider, in the order of the wire accumulator's regions (one entry per actual region, the chunk's R for every region of it) */
+static tp3_rp_row gw_rr[TP3G_SEC_ROWS];
 static double gw_rs0[TP3G_SEC_ROWS], gw_rs1[TP3G_SEC_ROWS], gw_rF[TP3G_SEC_ROWS];
 static int gw_rn;
-static uint64_t gw_rdigest(const double *R, int n)       /* FNV-1a 64 over the bit words of R[0 .. n) */
+static uint64_t gw_rdigest(const tp3_rp_row *R, int n)       /* FNV-1a 64 over the bit words of R[0 .. n) */
 {
     uint64_t h = 14695981039346656037ull;
     int i, b;
-    for (i = 0; i < n; i++) {
+    for (i = 0; i < 2 * n; i++) {
         uint64_t u;
-        memcpy(&u, &R[i], sizeof u);
+        memcpy(&u, i % 2 ? &R[i / 2].slide : &R[i / 2].R, sizeof u);
         for (b = 0; b < 8; b++) {
             h ^= (u >> (8 * b)) & 0xFFu;
             h *= 1099511628211ull;
@@ -1974,7 +2011,7 @@ static uint64_t gw_rdigest(const double *R, int n)       /* FNV-1a 64 over the b
     return h;
 }
 /* the private attachment of the CLOSED section: the same clip and zero-width rule as tp3g_sec_rows, each kept row matched to its region by the bits of s0, s1 and F. The wire's own accumulator is re-initialised when a section closes, so the spans come from the planner's copy made as each chunk was added (gw_rs0 / gw_rs1 / gw_rF); 0 = ok, else a code */
-static int gw_make_rowR(const tp3g_secwire_sec *sec, double *out)
+static int gw_make_rowR(const tp3g_secwire_sec *sec, tp3_rp_row *out)
 {
     int i;
     if (gw_rn != sec->n || sec->n < 1 || sec->n > TP3G_SEC_ROWS) return 1;
@@ -1982,12 +2019,12 @@ static int gw_make_rowR(const tp3g_secwire_sec *sec, double *out)
         const double a0 = fmax(gw_rs0[i], sec->origin), a1 = fmin(gw_rs1[i], sec->s_end);
         if (!(a1 > a0)) return 2;
         if (memcmp(&sec->rows[i].s0, &a0, sizeof a0) || memcmp(&sec->rows[i].s1, &a1, sizeof a1) || memcmp(&sec->rowF[i], &gw_rF[i], sizeof(double))) return 3;
-        if (!(gw_rr[i] >= 1.0) || !isfinite(gw_rr[i])) return 4;
+        if (!(gw_rr[i].R >= 1.0) || !isfinite(gw_rr[i].R)) return 4;
         out[i] = gw_rr[i];
     }
     return 0;
 }
-static double gw_rowR_tmp[TP3G_SEC_ROWS];
+static tp3_rp_row gw_rowR_tmp[TP3G_SEC_ROWS];
 
 /* (R-A), the ring (TP3_OPEN=0 switches it off): the OPEN job. Once the open section holds OPEN_AT chunks (before the old chunk precut) and the producer's slot is
  * empty with nothing queued, its rows so far are posted as an open prefix (same identity checks as a closed job), and every further chunk's rows are appended
@@ -2020,7 +2057,7 @@ static int gw_open_rows(int n)          /* hand the rows [gw_open.rows, n) of th
         return 0;
     for (k = gw_open.rows; k < n; k++) {
         const unsigned q = GW_RM(k);
-        if (!(gw_rs1[q] > gw_rs0[q]) || !(gw_rr[q] >= 1.0) || !isfinite(gw_rr[q])) {     /* the s1 > s0 check is on each append */
+        if (!(gw_rs1[q] > gw_rs0[q]) || !(gw_rr[q].R >= 1.0) || !isfinite(gw_rr[q].R)) {     /* the s1 > s0 check is on each append */
             gw_refuse(GW_R_COPY, 7.0, (double)k, gw_rowi[q], gw_rowq[q]);
             return -1;
         }
@@ -2196,24 +2233,28 @@ static void gw_chunk(const tp3_chunk *c, tp3_ring *out, const tp3g_cert_limits *
     pub = atomic_load_explicit(&out->prod, memory_order_acquire);      /* the ring's own count, after this chunk's release store (as pilot_chunk) */
     ev = tp3_prod_event(TP3P_EV_CHUNK_PUB, pub, c->seq, c->piece.iseq);
     (void)tp3_prod_event(TP3P_EV_CHUNK_ID, c->seq, chunk_id_fnv(c), (uint64_t)(int64_t)c->piece.nmid);   /* the planner provenance receipt of this chunk */
-    {   /* the bound of this chunk. A blend must have its private bound, and it must be the one its PUBLISHED words give (same group, same arithmetic): else the existing refusal */
+    {   /* the bound of this chunk and its factor of the slider. A blend must have its private bound, and it must be the one its PUBLISHED words give (same feeds, same arithmetic): else the existing refusal */
         const unsigned rbase = (unsigned)gw_wire.acc.n;
-        double Rc = 1.0;
+        static const double none[3] = { HUGE_VAL, HUGE_VAL, HUGE_VAL };
+        double a[TPN_NAX];
+        tp3_rp_caps k;
         int kk;
         if (c->piece.kind == TP3_PIECE_BLEND) {
             const rp_ent *e = rp_find(c);
-            double Rv = 0.0;
             if (!e) {
                 gw_refuse(GW_R_COPY, 3.0, 0.0, c->piece.iseq, c->seq);
                 return;
             }
-            if (tp3_rprime_bound_deg(c->piece.blend.c, c->piece.bdeg, c->piece.blend.H, e->grp, &Rv) != TP3_RP_OK
-                || Rv != e->R
-                ) {
+            if (tp3_rprime_caps(c->piece.blend.c, c->piece.bdeg, c->piece.blend.H, 0, e->F, c->piece.sync ? 1.0 : tp3_way_turn, c->piece.feed, &k) != TP3_RP_OK || k.R != e->R) {
                 gw_refuse(GW_R_COPY, 4.0, 0.0, c->piece.iseq, c->seq);
                 return;
             }
-            Rc = e->R;
+        } else {
+            way_rates(&c->piece.geom, a);
+            if (tp3_rprime_caps(0, 0, 0.0, a, none, c->piece.sync ? 1.0 : tp3_way_turn, TP3_V_MAX, &k) != TP3_RP_OK) {
+                gw_refuse(GW_R_COPY, 4.0, 0.0, c->piece.iseq, c->seq);
+                return;
+            }
         }
         {
             int holder = 0;
@@ -2227,7 +2268,7 @@ static void gw_chunk(const tp3_chunk *c, tp3_ring *out, const tp3g_cert_limits *
             }
         }
         for (kk = 0; kk < c->nreg; kk++) {
-            gw_rr[GW_WM(rbase + (unsigned)kk)] = Rc;
+            gw_rr[GW_WM(rbase + (unsigned)kk)] = (tp3_rp_row){ k.R, k.slide };
             gw_rowq[GW_WM(rbase + (unsigned)kk)] = c->seq;
             gw_rowz[GW_WM(rbase + (unsigned)kk)] = c->piece.stop_end == 2 && kk + 1 == c->nreg;
             gw_rowi[GW_WM(rbase + (unsigned)kk)] = c->piece.iseq + (uint64_t)c->piece.nmid;
@@ -2368,7 +2409,7 @@ static void gw_chunk(const tp3_chunk *c, tp3_ring *out, const tp3g_cert_limits *
     (void)tp3g_ho_done(&gw_box);
     f->pub = pub;
     f->ev = ev;
-    memcpy(f->rowR, gw_rowR_tmp, (size_t)f->j.n * sizeof(double));   /* the private bound beside the job (the job's rows came from the same section: gw_make_rowR matched them) */
+    memcpy(f->rowR, gw_rowR_tmp, (size_t)f->j.n * sizeof f->rowR[0]);   /* the private bound beside the job (the job's rows came from the same section: gw_make_rowR matched them) */
     f->rdig = gw_rdigest(f->rowR, f->j.n); for (int k = 0; gw_open_mode() && k < f->j.n; k++) { f->q[k] = (uint32_t)(gw_rowq[k] - f->j.seq_first); f->m[k] = (uint32_t)(gw_rowi[k] - f->j.iseq_first); f->z[k] = gw_rowz[k]; }     /* this section's rows begin at slot 0 */
     f->dig = gw_jdigest(&f->j);
     if (f->dig != dig) {
@@ -3060,10 +3101,13 @@ static double run_want(const tp3_bmove *m, const tp3_intake *r)
     return fmin(tp3_ovr_mul(m->vreq, fmax(1.0, r->max_feed_scale)), m->lim.V);
 }
 
-/* its speed with the feed as programmed */
-static double run_feed(const tp3_bmove *m)
+/* how fast it may go, as the curve wants to know it */
+static tp3_rfeed run_feeds(const tp3_bmove *m, const tp3_intake *r)
 {
-    return fmin(m->vreq, m->lim.V);
+    const int all = m->prog == m->vreq;
+    const double more = fmax(1.0, r->max_feed_scale);
+    const tp3_rfeed f = { fmin(m->vreq, m->lim.V), run_want(m, r), all ? HUGE_VAL : m->prog, all || !(m->prog < HUGE_VAL) ? HUGE_VAL : tp3_ovr_mul(m->prog, more), m->grp, all };
+    return f;
 }
 
 static void run_weights(const tp3_bmove *m, tpn_vec *w)
@@ -3073,43 +3117,6 @@ static void run_weights(const tp3_bmove *m, tpn_vec *w)
         const double t = i >= 3 && i < 6 ? m->ang_tolerance : m->tolerance;
         w->v[i] = 1.0 / (t > 0.0 ? t : 1e-9);           /* without an E: the numerical allowance */
     }
-}
-
-/* would the curve over the corner of a and b leave limits the parts can work with (lim_ok)? It is as narrow there as the tolerance asks for: the average over a half width h (tp3_run.c) passes 0.0684 h of the step of the direction beside the
- * corner, and no more than half of both lines together. Where an axis turns thousands of degrees, or U V W go thousands of times as far, for each mm of the line, its bend there leaves next to no acceleration along the path. Eleven times the
- * lowest limits: up to four such corners in one width (n of them make it n / 0.4 times narrower, half of the tolerance being the sag of the flat arcs; the width changes by half of the way at most, and a piece bends at most 2.1 times as much as
- * the curve it stands for). 150 times on a machine whose joints are not simply its axes: a lever of half a metre between turning axis and tool. Only lines on which an axis is faster than the way itself are looked at */
-static int run_carries(const tp3_bmove *a, const tp3_bmove *b, const tp3_intake *r)
-{
-    tpn_axlim ax;
-    tpn_vec w, G, G1, G2;
-    tpn_lim l;
-    const double room = kins_on ? 150.0 : 11.0;
-    double most = 0.0, off = 0.0, v = TP3_V_MAX, k;
-    int i;
-    for (i = 3; i < TPN_NAX; i++) {
-        most = fmax(most, fmax(fabs(a->geom.g.v[i]), fabs(b->geom.g.v[i])));
-    }
-    if (most <= 1.0) {
-        return 1;
-    }
-    axis_limits(r, &ax);
-    run_weights(b, &w);
-    for (i = 0; i < TPN_NAX; i++) {
-        const double d = w.v[i] * (b->geom.g.v[i] - a->geom.g.v[i]);
-        off += d * d;
-    }
-    k = fmax(0.0684 / 0.95 * sqrt(off), 2.0 / (a->geom.L + b->geom.L));         /* 1 / h */
-    for (i = 0; i < TPN_NAX; i++) {
-        const double d = fabs(b->geom.g.v[i] - a->geom.g.v[i]);
-        G.v[i] = fmax(fabs(a->geom.g.v[i]), fabs(b->geom.g.v[i]));
-        G1.v[i] = 1.65 * d * k;                 /* the highest weight of the average, 105 / 64, */
-        G2.v[i] = 3.95 * d * k * k;             /* and its steepest place */
-        v = G.v[i] > 0.0 ? fmin(v, ax.vel[i] / G.v[i]) : v;
-        v = G1.v[i] > 0.0 ? fmin(v, sqrt(TP3_RUN_BEND * ax.acc[i] / G1.v[i])) : v;
-        v = G2.v[i] > 0.0 ? fmin(v, cbrt(TP3_RUN_BEND * ax.jerk[i] / G2.v[i])) : v;
-    }
-    return tp3_lim_split(&ax, &G, &G1, &G2, v, v, &l) && l.V >= room * LIM_V_MIN && l.A >= room * TP3_A_MIN && l.J >= room * TP3_J_MIN;
 }
 
 /* the jerk that the axes allow along a line */
@@ -3127,10 +3134,9 @@ static double line_jerk(const tp3_intake *r, const tpn_geom *g)
     return j;
 }
 
-/* Is one of two lines a turn on the spot beside the other? An axis turns thousands of degrees there for each unit of the way, and the jerk along the
- * way is less than a TP3_SPOT-th of its neighbour. In one motion the numbers of both would be too far apart to prove the stops in it: the
- * allowance of the checker for rounding grows with their ratio (tp3chk_eval.h, chk_p2_eps; it ends at a ratio of about 35000, and a corner has
- * another 0.267 of the smaller one). The tool hardly moves on such a line anyway: it gets a stop in front and one behind it */
+/* Is the jerk along the way on one of two lines less than a TP3_SPOT-th of its neighbour's? Every axis has at most the way itself to go (a turning axis a degree for each millimetre of it), so this takes a machine with an axis whose jerk limit is thousands of times lower than another one's.
+ * In one motion the numbers of both would be too far apart to prove the stops in it: the allowance of the checker for rounding grows with their ratio (tp3chk_eval.h, chk_p2_eps; it ends at a ratio of about 35000, and a corner has
+ * another 0.267 of the smaller one). Such a line gets a stop in front and one behind it */
 #ifndef TP3_SPOT
 #define TP3_SPOT 2500.0
 #endif
@@ -3143,11 +3149,11 @@ static int on_the_spot(const tp3_intake *ra, const tpn_geom *a, const tp3_intake
     return fmin(ja, jb) * TP3_SPOT < fmax(ja, jb);
 }
 
-/* can line b follow line a in one curve? Feed lines with the same tolerance, configuration and feed group, no stop between them (tp3_must_stop knows G61, spindle, rapid and the way back), and nothing smaller than the least room of a rounding; the turning axes only with a tolerance of theirs */
-static int run_fits(const tp3_bmove *a, const tp3_intake *ra, int ga, const tp3_bmove *b, const tp3_intake *rb, int gb)
+/* can line b follow line a in one curve? Feed lines with the same tolerance and configuration, no stop between them (tp3_must_stop knows G61, spindle, rapid and the way back), and nothing smaller than the least room of a rounding; the turning axes only with a tolerance of theirs */
+static int run_fits(const tp3_bmove *a, const tp3_intake *ra, const tp3_bmove *b, const tp3_intake *rb)
 {
     int i;
-    if (ra->kind != TP3_IN_LINE || rb->kind != TP3_IN_LINE || ra->canon_type == EMC_MOTION_TYPE_TRAVERSE || rb->canon_type == EMC_MOTION_TYPE_TRAVERSE || ra->sync || rb->sync || ga != gb
+    if (ra->kind != TP3_IN_LINE || rb->kind != TP3_IN_LINE || ra->canon_type == EMC_MOTION_TYPE_TRAVERSE || rb->canon_type == EMC_MOTION_TYPE_TRAVERSE || ra->sync || rb->sync
             || ra->x4_er != rb->x4_er || ra->cfg_id != rb->cfg_id || !(fmin(b->tolerance, fmin(a->geom.L, b->geom.L)) >= TP3_ROOM_MIN) || a->tolerance != b->tolerance || a->reach < HUGE_VAL || b->reach < HUGE_VAL
             || a->ang_tolerance != b->ang_tolerance || (b->ang_tolerance > 0.0 && b->ang_tolerance < TP3_ROOM_MIN) || !(prog_feed(ra) > 0.0) || !(prog_feed(rb) > 0.0) || tp3_must_stop(a, b)) {
         return 0;
@@ -3157,7 +3163,7 @@ static int run_fits(const tp3_bmove *a, const tp3_intake *ra, int ga, const tp3_
             return 0;
         }
     }
-    return !on_the_spot(ra, &a->geom, rb, &b->geom) && run_carries(a, b, rb);
+    return !on_the_spot(ra, &a->geom, rb, &b->geom);
 }
 
 /* would the corner of a and b, rounded on its own (degree 5, la left of a), be cut short by its lines, not by the tolerance, and be slower than the feed that may be wanted? The shares are those of tpnLimitCaps */
@@ -3191,14 +3197,21 @@ static int run_ends(const tp3_bmove *m, const tp3_intake *r)
     return is_stop_cond(r->term_cond) || m->geom.L > 2.0 * TP3_REACH;
 }
 
+/* what the run keeps of its line i */
+static void run_note(unsigned i, const tp3_bmove *m, const tp3_intake *r)
+{
+    rnx.vreq[i] = m->vreq;
+    rnx.prog[i] = m->prog;
+    rnx.grp[i] = m->grp;
+    rnx.pt[i] = r->planner_type;
+}
+
 /* the arriving line goes into the run */
 static void run_line(const tp3_bmove *bm, const tp3_intake *r)
 {
-    const unsigned i = rn.n % TP3_RUN_LINES;
-    rnx.vreq[i] = bm->vreq;
-    rnx.feed[i] = prog_feed(r);
-    rnx.pt[i] = r->planner_type;
-    (void)tp3_run_add(&rn, &bm->geom.p0, &bm->geom.g, bm->geom.L, run_feed(bm), run_want(bm, r));
+    const tp3_rfeed f = run_feeds(bm, r);
+    run_note(rn.n % TP3_RUN_LINES, bm, r);
+    (void)tp3_run_add(&rn, &bm->geom.p0, &bm->geom.g, bm->geom.L, &f);
     rnx.last = run_ends(bm, r) || rn.n - rn.lo >= TP3_RUN_LINES || rn.n >= 1u << 31;        /* or no room for another one, or the count of the lines would run full (24 days) */
     rnx.still = is_stop_cond(r->term_cond);
 }
@@ -3221,7 +3234,7 @@ static void run_from(const double *at, const double *d1, const double *d2)
     }
 }
 
-static int run_open(const tp3_bmove *bm, int grp)
+static int run_open(const tp3_bmove *bm)
 {
     const double L = pend.bm.geom.L, from = held_from();
     const int ended = nout > 0 ? outbox[nout - 1].piece.seg_end : p45_prev.seg_end;
@@ -3240,8 +3253,8 @@ static int run_open(const tp3_bmove *bm, int grp)
     tpnGeomEval(&pend.bm.geom, u, &p, &d1, &d2);
     axis_limits(&pend.r, &ax);
     run_weights(bm, &w);
-    rnx.grp = tp3_rprime_blend_group(pend.grp, grp);
-    tp3_run_begin(&rn, &p, &pend.bm.geom.g, L - u, run_feed(&pend.bm), run_want(&pend.bm, &pend.r), rnx.grp, &w, &ax, TP3_REACH);
+    const tp3_rfeed f = run_feeds(&pend.bm, &pend.r);
+    tp3_run_begin(&rn, &p, &pend.bm.geom.g, L - u, &f, &w, &ax, TP3_REACH);
     if (nout > 0 || p45_have) {                 /* directly behind a rounding or another run, without a straight piece between them */
         chk_jend e = p45_prev;
         if (nout > 0) {
@@ -3252,9 +3265,7 @@ static int run_open(const tp3_bmove *bm, int grp)
         }
     }
     rnx.iseq0 = pend.r.iseq;
-    rnx.vreq[0] = pend.bm.vreq;
-    rnx.feed[0] = prog_feed(&pend.r);
-    rnx.pt[0] = pend.r.planner_type;
+    run_note(0, &pend.bm, &pend.r);
     rnx.on = 1;
     rnx.last = 0;
     return 1;
@@ -3293,16 +3304,16 @@ static void run_settle(const tpn_blend *b)
 static void run_take(const tp3_rpiece *o)
 {
     run_wait *w = &rnx.wait[rnx.wb++ % TP3_RUN_WAIT];
-    double vreq = HUGE_VAL;
     tpn_axlim ax;
     unsigned i;
     int k;
     w->o = *o;
-    w->feed = HUGE_VAL;
+    w->F[0] = w->F[1] = w->F[2] = w->ask = HUGE_VAL;
     w->pt = 0;
     for (i = o->first; i <= o->first + (unsigned)o->nend; i++) {
-        w->feed = fmin(w->feed, rnx.feed[i % TP3_RUN_LINES]);
-        vreq = fmin(vreq, rnx.vreq[i % TP3_RUN_LINES]);
+        double *f = &w->F[rnx.grp[i % TP3_RUN_LINES]];
+        *f = fmin(*f, rnx.prog[i % TP3_RUN_LINES]);
+        w->ask = fmin(w->ask, rnx.vreq[i % TP3_RUN_LINES]);
         w->pt |= rnx.pt[i % TP3_RUN_LINES] == 1;
     }
     {   /* the way per line, over 32 lines more on both sides */
@@ -3310,7 +3321,7 @@ static void run_take(const tp3_rpiece *o)
         w->step = hi > lo ? (rn.q[hi % TP3_RUN_LINES].s - rn.q[lo % TP3_RUN_LINES].s) / (hi - lo) : 0.0;
     }
     axis_limits(&pend.r, &ax);
-    tp3_run_caps(&ax, &o->b, tp3_ovr_mul(vreq, fmax(1.0, pend.r.max_feed_scale)), TP3_REACH, &w->six);
+    tp3_run_caps(&ax, &o->b, tp3_ovr_mul(w->ask, fmax(1.0, pend.r.max_feed_scale)), TP3_REACH, &w->six);
     w->place = rnx.np;
     for (k = 0; k < TPN_NSUB; k++) {
         run_place(o->s0 + (k + 0.5) / TPN_NSUB * o->b.H, w->six.cap[k]);
@@ -3380,7 +3391,8 @@ static int run_piece(const run_wait *w)
     const tp3_intake *r = &pend.r;
     const tp3_rpiece *o = &w->o;
     const int arc = p45_cur_arc;
-    double rpR = 1.0, rpC, rpQ, v[TPN_NSUB];
+    double rpC, rpQ, v[TPN_NSUB];
+    tp3_rp_caps f;
     tp3_bparts parts;
     tpn_axlim ax;
     tp3_chunk *c;
@@ -3392,11 +3404,11 @@ static int run_piece(const run_wait *w)
         v[k] = fmin(v[k], w->top);
     }
     pace.slowed += slow;
-    if (!tp3_run_sets(&ax, &o->b, &w->six, v, s, &parts) || tp3_rprime_bound_deg(o->b.c, TP3_BDEG_QUINTIC, o->b.H, rnx.grp, &rpR) != TP3_RP_OK) {
+    if (!tp3_run_sets(&ax, &o->b, &w->six, v, s, &parts) || tp3_rprime_caps(o->b.c, TP3_BDEG_QUINTIC, o->b.H, 0, w->F, tp3_way_turn, w->ask, &f) != TP3_RP_OK) {
         return -1;
     }
-    rpC = tp3_ovr_mul(w->feed, fmax(1.0, r->max_feed_scale));
-    rpQ = rpR >= 1.0 ? tp3_rd_div(rpC, tp3_k7rup_preserve(rpC, rpR, TP3_K7RUP_M) ? 1.0 : rpR) : INFINITY;       /* the way over the curve is never faster than the feed */
+    rpC = tp3_ovr_mul(f.word, fmax(1.0, r->max_feed_scale));
+    rpQ = tp3_rd_div(rpC, tp3_k7rup_preserve(rpC, f.R, TP3_K7RUP_M) ? 1.0 : f.R);       /* what the feed counts is never faster on the curve than the feed */
     for (k = 0; k < parts.n; k++) {
         parts.lim[k].V = fmin(parts.lim[k].V, rpQ);
         if (kins_on) {
@@ -3413,7 +3425,7 @@ static int run_piece(const run_wait *w)
     emit_pt = w->pt;
     emit_deg = TP3_BDEG_QUINTIC;
     p45_cur_arc = 0;            /* the end of a piece of a run is judged at the next join (chk_run_piece) */
-    emit(rnx.iseq0 + o->first, TP3_PIECE_BLEND, 0, &o->b, 0.0, o->b.H, &parts.lim[0], 0, w->feed, 0, 0, 0);
+    emit(rnx.iseq0 + o->first, TP3_PIECE_BLEND, 0, &o->b, 0.0, o->b.H, &parts.lim[0], 0, f.word, 0, 0, 0);
     p45_cur_arc = arc;
     c = &outbox[nout - 1];
     c->nreg = parts.n;
@@ -3429,7 +3441,7 @@ static int run_piece(const run_wait *w)
     }
     c->checksum = tp3_chunk_checksum(c);
     v_end = parts.lim[parts.n - 1].V;
-    rp_put(c->piece.iseq, c->checksum, rnx.grp, rpR);
+    rp_put(c->piece.iseq, c->checksum, w->F, f.R);
     return 0;
 }
 
@@ -3510,13 +3522,11 @@ static int run_first(int had_end, int still)
 static int arrive(const tp3_intake *r)
 {
     ax_rev[r->iseq % TP3_INTAKE_SLOTS] = (r->canon_type & TP3_CT_PER_REV) != 0;
-    const int atspeed0 = r->atspeed;    /* the word of the record; a turn on the spot sets its copy below */
     const int had_end = have_end;
     tp3_bmove bm;
     tp3_intake rs;
     tpn_vec pe;
     EmcPose const start0 = r->start, end0 = r->end;     /* programmed */
-    const int grp_new = rp_leg_group(r->kind, &start0, &end0);      /* this move's feed group, from its programmed words */
     tpn_vec s0;
     int bad, i;
     if (refused) {
@@ -3619,30 +3629,27 @@ static int arrive(const tp3_intake *r)
             helix_exact(&bm.geom, &pe);
         }
     }
-    kins_none = 0;
-    const int looked = kins_ready(r);           /* -1: it has said why */
-    int none = looked != 0 || move_limits(r, &bm.geom, &bm.lim, &bm.lim2);
-    if (none && looked == 0 && !kins_none && r->kind == TP3_IN_LINE && r->sync == 0) {      /* a turn with a linear part too small to carry its limits: measured by the turn, in degrees */
-        tpn_vec a, b;
-        double turn, uvw;
-        tpnVecFromPose(&a, &r->start);
-        tpnVecFromPose(&b, &r->end);
-        turn = sqrt((b.v[3] - a.v[3]) * (b.v[3] - a.v[3]) + (b.v[4] - a.v[4]) * (b.v[4] - a.v[4]) + (b.v[5] - a.v[5]) * (b.v[5] - a.v[5]));
-        uvw = sqrt((b.v[6] - a.v[6]) * (b.v[6] - a.v[6]) + (b.v[7] - a.v[7]) * (b.v[7] - a.v[7]) + (b.v[8] - a.v[8]) * (b.v[8] - a.v[8]));
-        if (turn > 1001.0 * fmax(bm.geom.L, uvw)) {
+    double way;                         /* its length over all axes for each unit of the length LinuxCNC counts */
+    bm.grp = rp_leg_group(r->kind, &start0, &end0, tp3_way_turn, &way);
+    bm.prog = r->sync ? prog_feed(r) : tp3_rprime_feed(r->vel, r->fword * tp3_way_turn);
+    if (r->sync == 0) {
+        const double L = bm.geom.L;
+        whole_way(&bm.geom);
+        way = r->kind == TP3_IN_ARC ? bm.geom.L / L : way;
+        if (way != 1.0) {               /* what LinuxCNC gives along its length, along ours */
             if (r != &rs) {
                 rs = *r;
                 r = &rs;
             }
-            {   /* what LinuxCNC gave along the tiny line, along the turn */
-                const double k = turn / bm.geom.L;
-                rs.vel = fmin(rs.vel * k, TP3_V_MAX); rs.ini_maxvel *= k; rs.acc *= k; rs.ini_maxjerk *= k;
-                rs.atspeed = 1; rs.term_cond = TC_TERM_COND_STOP;        /* a stop in front of it and behind it: the feeds and distances of its neighbours are in the other measure */
-            }
-            tpnChordInit(&bm.geom, &rs.start, &rs.end, turn);
-            none = move_limits(r, &bm.geom, &bm.lim, &bm.lim2);
+            rs.vel = fmin(rs.vel * way, TP3_V_MAX);
+            rs.ini_maxvel *= way;
+            rs.acc *= way;
+            rs.ini_maxjerk *= way;
         }
     }
+    kins_none = 0;
+    const int looked = kins_ready(r);           /* -1: it has said why */
+    const int none = looked != 0 || move_limits(r, &bm.geom, &bm.lim, &bm.lim2);
     if (none) {
         if (run_first(had_end, 1)) {
             return 1;
@@ -3688,10 +3695,10 @@ static int arrive(const tp3_intake *r)
     bm.atspeed = r->atspeed || (pend.active && on_the_spot(&pend.r, &pend.bm.geom, r, &bm.geom));        /* a stop in front of the move (tp3_must_stop) */
 
     /* short lines as one curve */
-    if (rnx.on && (rnx.last || !run_fits(&pend.bm, &pend.r, pend.grp, &bm, r, grp_new) || gw_precut(r->max_feed_scale, s))) {
+    if (rnx.on && (rnx.last || !run_fits(&pend.bm, &pend.r, &bm, r) || gw_precut(r->max_feed_scale, s))) {
         return run_first(had_end, tp3_must_stop(&pend.bm, &bm) || pend.r.x4_er != r->x4_er);
     }
-    if (rnx.on || (rnx.ahead && !(pend.active && tp3_must_stop(&pend.bm, &bm)) && run_open(&bm, grp_new))) {
+    if (rnx.on || (rnx.ahead && !(pend.active && tp3_must_stop(&pend.bm, &bm)) && run_open(&bm))) {
         run_line(&bm, r);
         pend.active = 0;        /* the held line is in the run: the arriving one takes its place (below) */
     }
@@ -3737,8 +3744,10 @@ static int arrive(const tp3_intake *r)
         }
         pend.bm.geom.p1 = bm.geom.p1;
         pend.bm.term_cond = bm.term_cond;
-        pend.r = *r; pend.grp = grp_new;        /* the held record advances to the new leg, so its programmed group does too (the checker's predecessor is the last intake record) */
+        pend.r = *r;
         pend.r.vel = vel;
+        pend.bm.prog = fmin(pend.bm.prog, bm.prog);
+        pend.bm.grp = bm.grp;           /* the held record advances to the new leg, so what it counts does too (the checker's predecessor is the last intake record) */
         clock_gettime(CLOCK_MONOTONIC, &pend.since);
         note_end(&end0, &pend.bm.geom.p1);
         if (is_stop_cond(r->term_cond)) {
@@ -3794,35 +3803,30 @@ static int arrive(const tp3_intake *r)
                     sel[k] = parts.lim[k];
                 }
             }
-            /*  ( and 3): the blend's |r'| bound R_up from the PUBLISHED quintic words (bl) in the first feed group either leg selects, and the static
-             * ceiling RD(tp3_ovr_mul(F_prog, max(1, S_max)) / R_up) on every final band: V only ever goes down. piece.feed stays F_prog. An unusable enclosure is a planned stop. */
-            const int rpg = tp3_rprime_blend_group(pend.grp, grp_new);
-            double rpR = 1.0, rpQ = INFINITY;
-            {
-                const double Fp = fmin(prog_feed(&pend.r), prog_feed(r));
-                int rrc = tp3_rprime_bound_deg(bl.c, bdeg, bl.H, rpg, &rpR);
-                if (rrc != TP3_RP_OK) {
-                    ok = 0;
-                    rpR = 1.0;
-                } else if (!(Fp > 0.0)) {
-                    rpR = 1.0;                  /* a synchronized blend has no feed word: no X4 feed certificate, nothing to cap */
-                }
-                else if (rpR >= 1.0) {
-                    const double rpC = tp3_ovr_mul(Fp, fmax(1.0, r->max_feed_scale));
-                    rpQ = tp3_rd_div(rpC, tp3_k7rup_preserve(rpC, rpR, TP3_K7RUP_M) ? 1.0 : rpR);    /* R_use = 1.0 where the legacy cap is proved; rp_put below keeps the real rpR */
-                    if (!(rpQ > 0.0)) ok = 0;
-                }
+            /* the feed word of the blend and its bound, from the PUBLISHED words (bl) and the feeds of the two moves by what they count, and the static
+             * ceiling RD(tp3_ovr_mul(word, max(1, S_max)) / R) on every final band: V only ever goes down. An unusable enclosure is a planned stop. */
+            double F[3] = { HUGE_VAL, HUGE_VAL, HUGE_VAL }, rpQ = INFINITY;
+            tp3_rp_caps f;
+            F[pend.bm.grp] = pend.bm.prog;
+            F[bm.grp] = fmin(F[bm.grp], bm.prog);
+            if (tp3_rprime_caps(bl.c, bdeg, bl.H, 0, F, r->sync ? 1.0 : tp3_way_turn, r->sync ? TP3_V_MAX : fmin(pend.bm.vreq, bm.vreq), &f) != TP3_RP_OK) {
+                f = (tp3_rp_caps){ 0.0, 1.0, 1.0 };
+                ok = 0;
+            } else if (f.word > 0.0) {              /* a synchronized blend has no feed word: nothing to cap */
+                const double rpC = tp3_ovr_mul(f.word, fmax(1.0, r->max_feed_scale));
+                rpQ = tp3_rd_div(rpC, tp3_k7rup_preserve(rpC, f.R, TP3_K7RUP_M) ? 1.0 : f.R);    /* the bound 1.0 where the legacy cap is proved; rp_put below keeps the real one */
+                ok = ok && rpQ > 0.0;
             }
             for (k = 0; k < parts.n; k++) {
                 if (sel[k].V > rpQ) sel[k].V = rpQ;
                 if (parts.lim2[k].V > rpQ) parts.lim2[k].V = rpQ;
             }
             for (k = 0; kins_on && ok && k < parts.n; k++) {            /* what the joints allow on it; no answer = a stop at the corner */
-                const double f = fmin(prog_feed(&pend.r), prog_feed(r)), top = f > 0.0 ? tp3_ovr_mul(f, fmax(1.0, r->max_feed_scale)) : sel[k].V;
+                const double top = f.word > 0.0 ? tp3_ovr_mul(f.word, fmax(1.0, r->max_feed_scale)) : sel[k].V;
                 tpn_jb jb;
                 ok = tp3_kins_bounds_blend(&bl, bdeg, parts.f0[k], k + 1 < parts.n ? parts.f0[k + 1] : 1.0, nob2 ? sel[k].V : fmax(sel[k].V, parts.lim2[k].V), &jb) == 0;
                 if (ok) {
-                    tp3_kins_lower(&jb, gw_on || !(f > 0.0) ? top : f, &sel[k]);
+                    tp3_kins_lower(&jb, gw_on || !(f.word > 0.0) ? top : f.word, &sel[k]);
                     ok = lim_ok(&sel[k]) == 0;
                 }
                 if (ok && !nob2) {
@@ -3870,7 +3874,7 @@ static int arrive(const tp3_intake *r)
                 emit_pt = pend.r.planner_type == 1 || r->planner_type == 1;   /* the checker takes iseq and iseq - 1 of a blend, the stricter wins */
                 emit_deg = bdeg; emit(r->iseq, TP3_PIECE_BLEND, 0, &bl, 0.0, bl.H, &sel[0],
                         nob2 ? 0 : &parts.lim2[0],
-                        fmin(prog_feed(&pend.r), prog_feed(r)), 0, 0, pend.r.sync ? pend.r.sync : r->sync); if (bl.H != 2.0 * h) kap_n[bl.H == 2.5 * h]++; else if (bdeg == TP3_BDEG_SEPTIC) h7_n++; else h7_back++;
+                        f.word, 0, 0, pend.r.sync ? pend.r.sync : r->sync); if (bl.H != 2.0 * h) kap_n[bl.H == 2.5 * h]++; else if (bdeg == TP3_BDEG_SEPTIC) h7_n++; else h7_back++;
                 /* the blend's regions: emit gave it one, add the rest */
                 tp3_chunk *c = &outbox[nout - 1];
                 c->nreg = parts.n;
@@ -3920,13 +3924,13 @@ static int arrive(const tp3_intake *r)
                     }
                 }
                 if (ok) {
-                if (gw_on) rp_put(c->piece.iseq, c->checksum, rpg, rpR);       /* the private bound of this blend chunk, found again by gw_chunk */
+                if (gw_on) rp_put(c->piece.iseq, c->checksum, F, f.R);       /* the private bound of this blend chunk, found again by gw_chunk */
                 bm.h_in = h;
                 pub_u = h;
                 }
             }
             if (!ok) {
-                emit_interior(pend.bm.geom.L, 1, stop_in_job(&pend.r, r, atspeed0, &bm.lim, &bm.lim2, rotates(&pend.bm.geom.p0, &pend.bm.geom.p1) || rotates(&bm.geom.p0, &bm.geom.p1)));
+                emit_interior(pend.bm.geom.L, 1, stop_in_job(&pend.r, r, r->atspeed, &bm.lim, &bm.lim2, rotates(&pend.bm.geom.p0, &pend.bm.geom.p1) || rotates(&bm.geom.p0, &bm.geom.p1)));
             }
         } else {
             static int said;
@@ -3936,12 +3940,11 @@ static int arrive(const tp3_intake *r)
                     loop_msg(LM_ANGLE, r->iseq, 0.0, 0.0, 0.0, 0.0);
                 }
             }
-            emit_interior(pend.bm.geom.L, 1, stop_in_job(&pend.r, r, atspeed0, &bm.lim, &bm.lim2, rotates(&pend.bm.geom.p0, &pend.bm.geom.p1) || rotates(&bm.geom.p0, &bm.geom.p1)));
+            emit_interior(pend.bm.geom.L, 1, stop_in_job(&pend.r, r, r->atspeed, &bm.lim, &bm.lim2, rotates(&pend.bm.geom.p0, &pend.bm.geom.p1) || rotates(&bm.geom.p0, &bm.geom.p1)));
         }
         pend.active = 0;
     }
     pend.r = *r;
-    pend.grp = grp_new;                 /* the programmed words' group, not the snapped copy's */
     pend.bm = bm;
     pend.kp.np = kp.np;
     if (kp.np > 1) {                    /* the junction behind the line: its last part */
@@ -4681,7 +4684,16 @@ static int run_move(const tp3_intake *r, tp3_bmove *m)
     m->reach = r->term_cond == TP3_TERM_DISTANCE ? r->tolerance : HUGE_VAL;
     m->ang_tolerance = ang_tol(r);
     m->vreq = r->vel;
-    return tpnLineInit(&m->geom, &r->start, &r->end) == 0;
+    if (tpnLineInit(&m->geom, &r->start, &r->end) != 0) {
+        return 0;
+    }
+    if (r->sync == 0) {
+        double way;
+        (void)rp_leg_group(r->kind, &r->start, &r->end, tp3_way_turn, &way);
+        whole_way(&m->geom);
+        m->vreq = fmin(r->vel * way, TP3_V_MAX);
+    }
+    return 1;
 }
 
 /* does a run of short lines begin with the held line and the move at the head of the intake (record cons)? Only when TP3_RUN_LEAST lines follow each other, and only the lines decide it.
@@ -4690,7 +4702,7 @@ static int run_ahead(const tp3_intake_ring *in, uint64_t cons, uint64_t prod)
 {
     const tp3_intake *was = &pend.r;
     tp3_bmove a, b;
-    int n, g = pend.grp;
+    int n;
     rnx.ahead = 0;
     if (!short_lines || !gw_on || !gw_open_mode() || rnx.on || !pend.active || pend.stop || pend.r.kind != TP3_IN_LINE || pend.bm.geom.type != TPN_LINE) {
         return 1;
@@ -4698,14 +4710,13 @@ static int run_ahead(const tp3_intake_ring *in, uint64_t cons, uint64_t prod)
     a = pend.bm;
     for (n = 0; n < TP3_RUN_LEAST - 1 && cons + (uint64_t)n < prod; n++) {
         const tp3_intake *q = &in->slot[(cons + (uint64_t)n) % TP3_INTAKE_SLOTS];
-        const int gq = rp_leg_group(q->kind, &q->start, &q->end);
-        if (q->epoch != epoch || q->kind != TP3_IN_LINE || !run_move(q, &b) || !run_fits(&a, was, g, &b, q, gq)) {
+        if (q->epoch != epoch || q->kind != TP3_IN_LINE || !run_move(q, &b) || !run_fits(&a, was, &b, q)) {
             return 1;
         }
         if (n == 0) {
             tpn_axlim ax;
             axis_limits(q, &ax);
-            if (!run_worth(&a, a.geom.L - held_from(), &b, &ax, fmin(run_want(&a, was), tp3_ovr_mul(q->vel, fmax(1.0, q->max_feed_scale))))) {
+            if (!run_worth(&a, a.geom.L - held_from(), &b, &ax, fmin(run_want(&a, was), tp3_ovr_mul(b.vreq, fmax(1.0, q->max_feed_scale))))) {
                 return 1;
             }
         }
@@ -4714,7 +4725,6 @@ static int run_ahead(const tp3_intake_ring *in, uint64_t cons, uint64_t prod)
         }
         a = b;
         was = q;
-        g = gq;
     }
     if (n == TP3_RUN_LEAST - 1) {
         rnx.ahead = 1;
@@ -5022,13 +5032,9 @@ int main(int argc, char **argv)
             tp3_log_note("tp3planner: [TP3]AXIS_LIMITS %d: %s\n", ax_on, !ax_on ? "one common limit along the path" :
                     ax_on == 1 ? "where curves and corners set the speed, the limits of every single axis" : "the limits of every single axis wherever that is possible (for tests)");
         }
-        if (ini && *ini && iniFindString(ini, "LINEAR_UNITS", "TRAJ", txt, sizeof txt) == 0) {      /* read as initraj.cc reads it: a name, or units for each mm */
-            double per_mm = 0.0;
-            if (strcasecmp(txt, "in") == 0 || strcasecmp(txt, "inch") == 0 || strcasecmp(txt, "imperial") == 0)
-                tp3g_axis_unit(25.4);
-            else if (strcasecmp(txt, "mm") != 0 && strcasecmp(txt, "metric") != 0 && iniFindDouble(ini, "LINEAR_UNITS", "TRAJ", &per_mm) == 0 && per_mm > 0.0)
-                tp3g_axis_unit(1.0 / per_mm);
-        }
+        const double mm = tp3_ini_unit_mm();
+        tp3g_axis_unit(mm);
+        tp3_way_turn = 1.0 / mm;
     }
     {   /* H6: [TP3]ANGULAR_TOLERANCE from the INI of this run; absent: the one of G64 without E , which the interpreter only applies from the first G64 on; both absent = 0. Refuse a negative or non-finite one. */
         const char *ini = getenv("INI_FILE_NAME"), *sec = "TP3", *key = "ANGULAR_TOLERANCE";

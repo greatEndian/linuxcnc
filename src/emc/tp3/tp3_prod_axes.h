@@ -58,12 +58,13 @@ static int run_axes(const run_t *r)
     return (r->x4rec[TP3_X1_PR_PSER] & TP3_X1_AXES) != 0u;
 }
 
-/* the speed asked for on the row in slot s: the programmed feed by the scale, in a rounding what is left of it (R), the velocity limit */
+/* the speed asked for on the row in slot s: the programmed feed by the scale, in a rounding what is left of it (R), the velocity slider */
 static double ax_feed(unsigned s, double scale, double vlim)
 {
-    const double v = tp3_rp_cap(tp3_ovr_mul(hjob.j.rowF[s], scale), hjob.rowR_on ? hjob.rowR[s] : 1.0);
+    const tp3_rp_row *b = hjob.rowR_on ? hjob.rowR : NULL;
+    const double v = tp3_rp_cap(tp3_ovr_mul(hjob.j.rowF[s], scale), tp3_rp_bound(b, (int)s)), vl = tp3_rp_slider(b, (int)s, vlim);
 
-    return vlim > 0.0 && vlim < v ? vlim : v;
+    return vl > 0.0 && vl < v ? vl : v;
 }
 
 /* ---- is there anything to gain? ---- */
@@ -178,27 +179,6 @@ static int ax_part(const tp3g_ho_job *j, int lo, int *ends)
     return j->n;
 }
 
-/* is the way a measure for every axis on the rows lo .. hi - 1 (tp3g_path_plain)? A line that turns an axis by degrees on a thousandth of a millimetre has quite other measures than the lines beside it, and the
- * calculation knows only millimetres of the path: it creeps there. A piece that is gone from the ring: no */
-static int ax_plain(const tp3g_ho_job *j, int lo, int hi)
-{
-    static tp3_piece q;
-    uint64_t last = UINT64_MAX;
-    double s0;
-    int i;
-
-    for (i = lo; i < hi; i++) {                             /* at most the rows of a job */
-        const uint64_t seq = hjob.rowq[TP3P_RM(i)];
-
-        if (seq == last)
-            continue;
-        last = seq;
-        if (!ax_piece_get(j->epoch, seq, &s0, &q) || !tp3g_path_plain(&q))
-            return 0;
-    }
-    return 1;
-}
-
 #define AX_GAIN 0.99                    /* only when its least time is less than this part of its time by the rows: straight lines alone have nothing to gain */
 /* does the part from row lo on gain by limits axis by axis? While it is not known to its end, and less than 2 s of it or only straight lines are known: yes. A wrong yes costs next to nothing, a wrong no the gain of the
  * whole part, and what comes behind the approach of a program is not seen from its start */
@@ -207,9 +187,6 @@ static int ax_pays(const tp3g_ho_job *j, int lo, double scale, double vlim, doub
     int ends;
     const int hi = ax_part(j, lo, &ends);
 
-    *rows = *least = 0.0;
-    if (!ax_plain(j, lo, hi))
-        return 0;
     *rows = ax_time(j, lo, hi, scale, vlim, 0, ends);
     *least = ax_time(j, lo, hi, scale, vlim, 1, ends);
     if (!ends && (*rows < 2.0 || *least == *rows))
@@ -246,14 +223,14 @@ static int ax_drives(const run_t *r)
  * does drive that way: ax_drives */
 static int ax_decide(const tp3g_ho_job *j, uint64_t scale_bits, uint64_t vlim_bits)
 {
-    enum { YES, CPU, SYNC, LOST, SHORT, NOTHING, OTHER };
-    static const char *const say[] = { "yes", "no, this processor has no AVX2 and FMA", "no, it follows the spindle", "no, the pieces of its path are not there any more", "no, a jerk limit is too high for it", "no, there is little to gain", "no, A, B or C moves in it, or U, V or W farther than the path" };
+    enum { YES, CPU, SYNC, LOST, SHORT, NOTHING };
+    static const char *const say[] = { "yes", "no, this processor has no AVX2 and FMA", "no, it follows the spindle", "no, the pieces of its path are not there any more", "no, a jerk limit is too high for it", "no, there is little to gain" };
     const uint64_t cfg = atomic_load_explicit(&ax_cfg.cfg, memory_order_acquire);
     static tp3_piece q;
     double lim[TP3_LIMW], s0, rows = 0.0, least = 0.0, scale, vlim;
     uint64_t last = UINT64_MAX;
     unsigned axes = 0u;
-    int on = ax_cfg.on, why = YES, other = 0, lo, i;
+    int on = ax_cfg.on, why = YES, lo, i;
 
     memcpy(lim, ax_cfg.lim, sizeof lim);
     atomic_thread_fence(memory_order_acquire);
@@ -274,10 +251,8 @@ static int ax_decide(const tp3g_ho_job *j, uint64_t scale_bits, uint64_t vlim_bi
             why = LOST;
         else if (q.sync != 0 || q.kind == TP3_PIECE_TAP)
             why = SYNC;
-        else {
+        else
             axes |= tp3g_path_axes(&q);
-            other |= !tp3g_path_plain(&q);
-        }
     }
     for (i = 0; i < TPN_NAX; i++) {
         chk_axis(lim[i], lim[TPN_NAX + i], lim[2 * TPN_NAX + i], 1, lim[3 * TPN_NAX], &ax_lim.vel[i], &ax_lim.acc[i], &ax_lim.jerk[i]);
@@ -294,8 +269,8 @@ static int ax_decide(const tp3g_ho_job *j, uint64_t scale_bits, uint64_t vlim_bi
         for (i = lo; !pays && i < j->n; i = ax_part(j, i, &ends))        /* at most once for each planned stop */
             pays = ax_pays(j, i, scale, vlim, &rows, &least);
         ax_part(j, j->n, &ends);                            /* is all of the job known? */
-        if (!pays && (ends || other))                       /* with such a piece in the way that is known, and nothing in it that gains: an ordinary job */
-            why = other ? OTHER : NOTHING;
+        if (!pays && ends)                                  /* nothing in it gains: an ordinary job */
+            why = NOTHING;
     }
     ax_job.sid = j->sid;
     ax_job.epoch = j->epoch;

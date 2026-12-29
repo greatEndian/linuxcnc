@@ -26,12 +26,12 @@ static double p33_vmax(const tp3g_secin *in)
         double v = in->rows[k].V;
         if (in->rowF) {
             const double sc = in->parent_scale > in->ovr ? in->parent_scale : in->ovr;      /* a bridge's prior authority is the larger scale */
-            const double c = tp3_rp_cap(tp3_ovr_mul(in->rowF[k], sc), in->rowR ? in->rowR[k] : 1.0);
+            const double c = tp3_rp_cap(tp3_ovr_mul(in->rowF[k], sc), tp3_rp_bound(in->rowR, k)), vl = tp3_rp_slider(in->rowR, k, in->vcap);
 
             if (c < v)
                 v = c;
-            if (in->vcap > 0.0 && in->vcap < v)
-                v = in->vcap;
+            if (vl > 0.0 && vl < v)
+                v = vl;
         }
         if (v > vm)
             vm = v;
@@ -1195,12 +1195,12 @@ static void sec_release(sec_grow_t *g, int d, int cnt)
 /* After a lowered feed an appended row is like the start rows of such a run (tp3g_run_section): what the publication was allowed before stays its physical limit, the new feed is its target */
 static void sec_row_bridge(const tp3g_secin *in, tp3g_secws *w, int k, int src, tp3g_row *fr)
 {
-    const double R = in->rowR ? in->rowR[src] : 1.0;
+    const double R = tp3_rp_bound(in->rowR, src), vl = tp3_rp_slider(in->rowR, src, in->vcap), vl0 = tp3_rp_slider(in->rowR, src, in->parent_vlim);
     double next = tp3_rp_cap(tp3_ovr_mul(in->rowF[src], in->ovr), R), upper = tp3_rp_cap(tp3_ovr_mul(in->rowF[src], in->parent_scale), R);
-    if (in->vcap > 0.0 && next > in->vcap) next = in->vcap;
+    if (vl > 0.0 && next > vl) next = vl;
     if (next > in->rows[src].V) next = in->rows[src].V;
     if (in->rows[src].V < upper) upper = in->rows[src].V;
-    if (in->parent_vlim > 0.0 && in->parent_vlim < upper) upper = in->parent_vlim;
+    if (vl0 > 0.0 && vl0 < upper) upper = vl0;
     next = p33_vc(next, p33_res(TP3_V_MAX));
     w->target[(uint64_t)k & TP3G_RR_MASK] = w->target[((uint64_t)k & TP3G_RR_MASK) + TP3G_ROWRING_N] = next;
     fr->V = upper;
@@ -1222,15 +1222,9 @@ static int sec_grow_rebuild(sec_grow_t *g, int m, int d)
         tp3g_row fr, mr;
         double fmax = 0.0;
 
-        if (tp3g_feed_fold(in->rows + src, in->rowF + src, 1, in->ovr, &fr, &fmax, in->rowR ? in->rowR + src : NULL, in->bridge_row ? 0.0 : in->m)) {
+        if (tp3g_feed_fold(in->rows + src, in->rowF + src, 1, in->ovr, in->vcap, &fr, &fmax, in->rowR ? in->rowR + src : NULL, in->bridge_row ? 0.0 : in->m)) {
             fprintf(TP3G_ERR, "tp3g_section.c:%d TP3_STOP fold refused appended row %d slot %d tail %llu head %d asked %d\n", __LINE__, k, src, (unsigned long long)tail, h0, m);
             return 1;
-        }
-        if (in->vcap > 0.0) {
-            if (fr.V > in->vcap)
-                fr.V = in->vcap;
-            if (fmax > in->vcap)
-                fmax = in->vcap;
         }
         if (fmax > g->fmax)
             g->fmax = fmax;                                         /* V2: the running maximum over all rows appended so far */
@@ -1336,22 +1330,10 @@ int tp3g_run_section(const tp3g_secin *in, tp3g_secws *w, const tp3g_sink *sk, t
         double fmax = 0.0;
 
         int zero = in->ovr == 0.0 && in->moving_suffix && in->bridge_row;
-        if (tp3g_feed_fold(in->rows, in->rowF, in->n, zero ? in->parent_scale : in->ovr,
+        if (tp3g_feed_fold(in->rows, in->rowF, in->n, zero ? in->parent_scale : in->ovr, in->vcap,
                            w->frows, &fmax, in->rowR, in->bridge_row ? 0.0 : in->m)) {     /* a bridge section keeps the strict RD(C / R) caps (m = 0) */
             r->inv = TP3G_SECI_FEED;                                /* refused before the first row can reach the sink; declared_n stays 0 */
             memset(&r->st, 0, sizeof(r->st)); return TP3G_GATE_INVALID;
-        }
-        if (!fin(in->vcap) || in->vcap < 0.0) {                     /* v15: the X4 latch's vLimit; 0.0 = none */
-            r->inv = TP3G_SECI_FEED;
-            memset(&r->st, 0, sizeof(r->st)); return TP3G_GATE_INVALID;
-        }
-        if (in->vcap > 0.0) {                                       /* only ever down, as the fold: a V already at or below vLimit stays bit for bit */
-            int kv;
-            for (kv = 0; kv < in->n; kv++)
-                if (w->frows[RR_IDX(kv, TP3G_RR_MASK)].V > in->vcap)
-                    w->frows[RR_IDX(kv, TP3G_RR_MASK)].V = in->vcap;
-            if (fmax > in->vcap)
-                fmax = in->vcap;
         }
         rows = w->frows;
         feed = fmax;
@@ -1360,27 +1342,29 @@ int tp3g_run_section(const tp3g_secin *in, tp3g_secws *w, const tp3g_sink *sk, t
                 !fin(in->parent_scale) || in->parent_scale < in->ovr ||
                 !fin(in->parent_vlim) || in->parent_vlim < 0.0) { memset(&r->st, 0, sizeof(r->st)); return TP3G_GATE_INVALID; }
             int k = in->bridge_row - 1;
-            double target = tp3_rp_cap(tp3_ovr_mul(in->rowF[k], in->ovr), in->rowR ? in->rowR[k] : 1.0);
-            double prior = tp3_rp_cap(tp3_ovr_mul(in->rowF[k], in->parent_scale), in->rowR ? in->rowR[k] : 1.0);
-            if (in->vcap > 0.0 && target > in->vcap) target = in->vcap;
+            double target = tp3_rp_cap(tp3_ovr_mul(in->rowF[k], in->ovr), tp3_rp_bound(in->rowR, k)), vl = tp3_rp_slider(in->rowR, k, in->vcap);
+            double prior = tp3_rp_cap(tp3_ovr_mul(in->rowF[k], in->parent_scale), tp3_rp_bound(in->rowR, k)), vl0 = tp3_rp_slider(in->rowR, k, in->parent_vlim);
+            if (vl > 0.0 && target > vl) target = vl;
             if (!in->ax && prior > in->rows[k].V) prior = in->rows[k].V;      /* axis by axis V and J of the row are not the limits */
-            if (in->parent_vlim > 0.0 && prior > in->parent_vlim) prior = in->parent_vlim;
+            if (vl0 > 0.0 && prior > vl0) prior = vl0;
             double J = in->rows[k].J * (1.0 - 1e-7), a = in->a0, v = in->v0;
             double peak = a > 0.0 && !in->ax ? v + (a / J) * (a * 0.5) : v;
             if (!(in->x0 >= rows[RR_IDX(k, TP3G_DENSE_MASK)].s0 && in->x0 < rows[RR_IDX(k, TP3G_DENSE_MASK)].s1 &&
                   peak <= prior)) { memset(&r->st, 0, sizeof(r->st)); return TP3G_GATE_INVALID; }
             for (int i = 0; i < in->n; i++) {
-                double next = tp3_rp_cap(tp3_ovr_mul(in->rowF[i], in->ovr), in->rowR ? in->rowR[i] : 1.0);
-                if (in->vcap > 0.0 && next > in->vcap) next = in->vcap;
+                double next = tp3_rp_cap(tp3_ovr_mul(in->rowF[i], in->ovr), tp3_rp_bound(in->rowR, i));
+                vl = tp3_rp_slider(in->rowR, i, in->vcap);
+                if (vl > 0.0 && next > vl) next = vl;
                 if (next > in->rows[i].V) next = in->rows[i].V;
                 w->target[RR_IDX(i, TP3G_RR_MASK)] = p33_vc(next, p33_d);                        /* the bridge's CURRENT authority is the construction target a few ulp below; the prior authority (table V below) is unchanged */
                 if (i < k) continue;
                 /* The checked walk can only use room above this target
                  * until first contact. The physics table never exceeds the
                  * authoritative parent, either vLimit, or this row's V. */
-                double upper = tp3_rp_cap(tp3_ovr_mul(in->rowF[i], in->parent_scale), in->rowR ? in->rowR[i] : 1.0);
+                double upper = tp3_rp_cap(tp3_ovr_mul(in->rowF[i], in->parent_scale), tp3_rp_bound(in->rowR, i));
                 if (in->rows[i].V < upper) upper = in->rows[i].V;
-                if (in->parent_vlim > 0.0 && in->parent_vlim < upper) upper = in->parent_vlim;
+                vl0 = tp3_rp_slider(in->rowR, i, in->parent_vlim);
+                if (vl0 > 0.0 && vl0 < upper) upper = vl0;
                 w->frows[RR_IDX(i, TP3G_RR_MASK)].V = upper;
             }
             feed = target;
@@ -1547,19 +1531,22 @@ int tp3g_run_section(const tp3g_secin *in, tp3g_secws *w, const tp3g_sink *sk, t
     return 0;
 }
 
-int tp3g_feed_fold(const tp3g_row *rows, const double *F, int n, double ovr, tp3g_row *out, double *vmax, const double *R, double m)
+int tp3g_feed_fold(const tp3g_row *rows, const double *F, int n, double ovr, double vl, tp3g_row *out, double *vmax, const tp3_rp_row *R, double m)
 {
     double top = 0.0;
     int k;
 
-    if (!rows || !F || !out || !vmax || n < 1 || n > TP3G_SEC_ROWS || !fin(ovr) || !(ovr > 0.0))
+    if (!rows || !F || !out || !vmax || n < 1 || n > TP3G_SEC_ROWS || !fin(ovr) || !(ovr > 0.0) || !fin(vl) || vl < 0.0)
         return TP3G_GATE_INVALID;
     for (k = 0; k < n; k++) {
+        const double slider = tp3_rp_slider(R, k, vl);
         double cap;
 
-        if (!fin(F[k]) || !(F[k] > 0.0) || F[k] > TP3_V_MAX || (R && !(fin(R[k]) && R[k] >= 1.0)))        /* the product's own range (tp3planner.c: feed <= TP3_V_MAX); a bound below 1 or not finite is refused */
+        if (!fin(F[k]) || !(F[k] > 0.0) || F[k] > TP3_V_MAX || (R && !(fin(R[k].R) && R[k].R >= 1.0)))        /* the product's own range (tp3planner.c: feed <= TP3_V_MAX); a bound below 1 or not finite is refused */
             return TP3G_GATE_INVALID;
-        cap = tp3_k7rup_cap(tp3_ovr_mul(F[k], ovr), R ? R[k] : 1.0, m);      /* fold first, then RD(C / R); C itself where the legacy cap is proved (m = 0: never) */
+        cap = tp3_k7rup_cap(tp3_ovr_mul(F[k], ovr), tp3_rp_bound(R, k), m);      /* fold first, then RD(C / R); C itself where the legacy cap is proved (m = 0: never) */
+        if (slider > 0.0 && slider < cap)
+            cap = slider;
         out[RR_IDX(k, TP3G_DENSE_MASK)] = rows[RR_IDX(k, TP3G_DENSE_MASK)];
         if (cap < out[RR_IDX(k, TP3G_DENSE_MASK)].V)                                         /* only ever down: a V already below the feed stays bit for bit */
             out[RR_IDX(k, TP3G_DENSE_MASK)].V = cap;

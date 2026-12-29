@@ -5060,40 +5060,13 @@ static int s7_body0(const tp3g_s7in *in, tp3g_s7ws *w, const tp3g_sink *sk, tp3g
             continue;
         } else if (!play && !S.ax && (rc = s7_ah(&S, rec, h3)))
             return rc;
-        if (S.ax && !play && tp3g_axis_other(S.ax)) {               /* a piece on which the way is no measure for an axis (a turn with little way) has come into view. What obeys the rows obeys every axis: they drive on from the first row
-                                                                     * from which they have a complete stop, found as at every start in motion; until then the pairs of this job go on */
-            ok = nt == 0;
-            if (!ok) {
-                S.kdp = &r->kd; S1_KS(&S, S1_K_OTHER);
-                if ((rc = s7_run(&S, S.x, S.v, S.a, &ok)))
-                    return rc;
-            }
-            if (ok) {
-                SA_BOUNDARY();
-                fprintf(TP3G_ERR, "tp3g_stream7: limits axis by axis: a turn, or U, V or W farther than the path, comes into view at %.9g mm with %.9g mm/s: the rows drive on\n", S.x, S.v);
-                s7_axis_leave(&S);
-                if (nt > 0) {
-                    got = s7_take(&S, NULL, NULL, NULL);
-                    if (!got)
-                        return s7_inv(r, TP3G_S7I_DEF);
-                    rec_from_ss(&S, got);
-                    S.cur = got;
-                    S.latch = s7_land_zone(in->tab, S.x + got->dist);
-                    continue;                                       /* the row is taken again with this stop, as behind a stop that was made longer */
-                }
-            }
-        }
         if (S.ax && !play) {
             got = s7_take(&S, NULL, NULL, NULL);
             if (!got)
                 return s7_inv(r, TP3G_S7I_DEF);
             mode = TP3G_R_TARGET;
-            const int seen = tp3g_axis_other(S.ax);
-
             if ((rc = s7_axis(&S, rec, got, &got_ap, &have_got)))
                 return rc;
-            if (!seen && tp3g_axis_other(S.ax))                     /* it has come into view in this very row: the rows are asked before a step goes out that knows it */
-                continue;
             if (!have_got) {                                        /* no pair: the stored stop goes on; a rest without one is driven from the rows in this very row */
                 got = NULL;
                 if (nt == 0)

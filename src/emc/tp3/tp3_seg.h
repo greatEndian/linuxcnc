@@ -30,7 +30,7 @@
 #define TP3_SEG_C_KEY 0x54503243         /* "TP3C" */
 #define TP3_SEG_S_KEY 0x5450324C         /* "TP3L"; the K single-segment key 0x54503253 ("TP3S") is not used by S0, so a K binary finds no segment */
 #define TP3_SHM_MAGIC 0x54503253u
-#define TP3_SHM_VERSION 28u /* section-local path coordinate s (rt_sec_w, cell section key). 27: single-writer takeover receipts. */
+#define TP3_SHM_VERSION 29u /* 29: in the record of a move that is not synchronized the pitch is the F of the program (fword), same place, same size. 28: section-local path coordinate s (rt_sec_w, cell section key). 27: single-writer takeover receipts. */
 /* Version 16: Private revision of the v15 checked-X4 format: keyed pin, distinct publication sid, mixed-sid snapshot suffix boundaries; same shared sizes. 15 (private, mutually refusing with v14): Seg-S + 16,576 B at its end, the X4 tail block (tp3_split.h tp3_x4_blk: the RT command report and the latch history; one
                               * writer RT); the step slot's three unused trailing words W1069 / W1070 / W1071 become the entry identity (tp3_x1_shm.h TP3_X1_W_CFG / _JOB / _PUB) and a HEAD's empty body carries the
                               * TP3_X1_PRECW-word publication record (tp3_x1_shm.h), all under the entry hash W11; slot size, ring depths, cell format, Seg-I and Seg-C / Seg-V sizes and every older offset unchanged
@@ -65,7 +65,7 @@ typedef struct {
     double tolerance;                   /* G64 P; with TP3_TERM_DISTANCE: G64.1 P, Q */
     EmcPose start, end;
     PmCartesian center, normal;         /* arcs */
-    double vel;                         /* programmed feed (canon capped it) */
+    double vel;                         /* programmed feed, but no more than ini_maxvel (canon) */
     double ini_maxvel;                  /* path speed limit of the move (canon, axis limits) */
     double acc;                         /* path acceleration limit of the move (canon, axis limits) */
     double ini_maxjerk;                 /* path jerk limit of the move (canon, axis limits), 0 = none */
@@ -76,7 +76,10 @@ typedef struct {
     int32_t atspeed;                    /* the move waits for the spindle at its start */
     int32_t sync;                       /* P3.8: TC_SYNC_NONE / _VELOCITY (G95) / _POSITION (G33) */
     int32_t spindle;                    /* P3.8: the spindle it follows */
-    double uu_per_rev;                  /* P3.8: path units per spindle revolution */
+    union {
+        double uu_per_rev;              /* P3.8, a synchronized move: path units per spindle revolution */
+        double fword;                   /* every other one: the F of the program in mm/s (tp3_rprime_feed). 0 = nothing moves but what F counts, vel says it all; -1 = this move has none, or none is known */
+    };
     union {
         double tap_scale;               /* P3.8c, a tap: spindle speed ratio out of the hole */
         double ang_tolerance;           /* every other move: G64 E, degrees; 0 = not given */

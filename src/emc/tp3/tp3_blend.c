@@ -1402,25 +1402,26 @@ static double cornerCmp(tp3_ctime x, tp3_ctime y, double A, double J)
 /* A junction within TP3_REVERSAL_DEG of an exact reversal is a stop, as in stock (tp.c, SHARP_CORNER_DEG 2): a
  * blend there turns back on the path short of the programmed point, and G64 P is measured from that point ("no
  * more than P away from the programmed endpoint", g-code.adoc) -- 1.16 mm short at P0.01, F600 before this rule.
- * The XYZ tangents are compared when both moves move XYZ (as stock), otherwise all nine. */
+ * All nine axes together have to turn back, one degree as long as one millimetre: at both ends of every loop around a cylinder
+ * X turns back while A goes on, and nothing has to wait there (stock leaves this test out where A B C U V W move: tp.c,
+ * tpSetupTangent). And where A turns back it stands for a moment, whatever little X goes on beside it. */
 #ifndef TP3_REVERSAL_DEG
 #define TP3_REVERSAL_DEG 2.0
 #endif
+double tp3_way_turn = 1.0;
+
 static int reversal(tp3_bmove const *prev, tp3_bmove const *sg)
 {
+    double const eps = 3.14159265358979323846 * TP3_REVERSAL_DEG / 180.0;
     tpn_vec p, d0, d1, dd;
-    double x0 = 0.0, x1 = 0.0, n0 = 0.0, n1 = 0.0, sum = 0.0;
-    int k, hi = TPN_NAX;
+    double n0 = 0.0, n1 = 0.0, sum = 0.0;
+    int k;
     tpnGeomEval(&prev->geom, prev->geom.L, &p, &d0, &dd);
     tpnGeomEval(&sg->geom, 0.0, &p, &d1, &dd);
-    for (k = 0; k < 3; k++) {
-        x0 += d0.v[k] * d0.v[k];
-        x1 += d1.v[k] * d1.v[k];
-    }
-    if (x0 > 1e-24 && x1 > 1e-24) {
-        hi = 3;
-    }
-    for (k = 0; k < hi; k++) {
+    for (k = 0; k < TPN_NAX; k++) {
+        double const w = k >= 3 && k < 6 ? tp3_way_turn : 1.0;
+        d0.v[k] *= w;
+        d1.v[k] *= w;
         n0 += d0.v[k] * d0.v[k];
         n1 += d1.v[k] * d1.v[k];
     }
@@ -1429,11 +1430,10 @@ static int reversal(tp3_bmove const *prev, tp3_bmove const *sg)
     }
     n0 = sqrt(n0);
     n1 = sqrt(n1);
-    for (k = 0; k < hi; k++) {
-        double t = d0.v[k] / n0 + d1.v[k] / n1;
+    for (k = 0; k < TPN_NAX; k++) {
+        double const t = d0.v[k] / n0 + d1.v[k] / n1;
         sum += t * t;
     }
-    double eps = 3.14159265358979323846 * TP3_REVERSAL_DEG / 180.0;
     return sum < eps * eps;
 }
 

@@ -27,6 +27,7 @@
 #include <math.h>
 #include <string.h>
 
+#include "tp3_blend.h"
 #include "tp3_run.h"
 
 #define RUN_MOST 1.0            /* the curve stays within the tolerance */
@@ -235,7 +236,7 @@ static int width_at(tp3_run *r, unsigned j)
     }
     m = line(r, j + 1);
     s = m->s;
-    v = fmin(l->want, m->want);
+    v = fmin(l->f.want, m->f.want);
     h = fmin(0.5 * (l->L + m->L), r->reach);
     if (s + 1.5 * h > known(r)) {
         return 0;
@@ -455,7 +456,7 @@ static double piece_off(const tp3_run *r, tp3_rpiece *o)
     }
 }
 
-void tp3_run_begin(tp3_run *r, const tpn_vec *p, const tpn_vec *t, double L, double feed, double want, int grp, const tpn_vec *w, const tpn_axlim *ax, double reach)
+void tp3_run_begin(tp3_run *r, const tpn_vec *p, const tpn_vec *t, double L, const tp3_rfeed *f, const tpn_vec *w, const tpn_axlim *ax, double reach)
 {
     tp3_rline *l = &r->q[0];
     r->lo = 0;
@@ -468,11 +469,9 @@ void tp3_run_begin(tp3_run *r, const tpn_vec *p, const tpn_vec *t, double L, dou
     r->nnar = 0;
     r->npl = -1;
     r->give = 0;
-    r->grp = grp;
     memset(l, 0, sizeof *l);
     l->L = L;
-    l->feed = feed;
-    l->want = want;
+    l->f = *f;
     l->p = *p;
     l->t = *t;
     l->a = -1.0;
@@ -495,7 +494,7 @@ static void rest(tp3_run *r, unsigned i)
     add(&l->r, -0.5 * m->L, &m->k);
 }
 
-int tp3_run_add(tp3_run *r, const tpn_vec *p, const tpn_vec *t, double L, double feed, double want)
+int tp3_run_add(tp3_run *r, const tpn_vec *p, const tpn_vec *t, double L, const tp3_rfeed *f)
 {
     const unsigned i = r->n;
     tp3_rline *l = &r->q[i % TP3_RUN_LINES], *b;
@@ -506,8 +505,7 @@ int tp3_run_add(tp3_run *r, const tpn_vec *p, const tpn_vec *t, double L, double
     memset(l, 0, sizeof *l);
     l->s = b->s + b->L;
     l->L = L;
-    l->feed = feed;
-    l->want = want;
+    l->f = *f;
     l->p = *p;
     l->t = *t;
     l->a = -1.0;
@@ -657,12 +655,15 @@ typedef struct {                                /* a curve over the window */
 } fast_curve;
 
 static struct {
-    int n, na, ax[TPN_NAX], in[TPN_NAX];        /* pieces; the axes that bend, 1 = the way is measured in it */
-    double even;                                /* the square of the direction in the others of the way: the same everywhere */
+    int n, na, ax[TPN_NAX], grp[TPN_NAX];       /* pieces; the axes that bend, and which group of the feed each is in (tp3_rline) */
+    double len[TPN_NAX];                        /* so much its part of the direction counts in the length of the way, squared: 1, of a turning axis tp3_way_turn^2 */
+    double even, flat[3];                       /* the square of the direction in the axes that do not bend, the same everywhere: of the way, and of each group of the feed */
     double a1[TPN_NAX], j1[TPN_NAX], w[TPN_NAX];        /* 1 / what a bend may take, 1 / tolerance */
     double vel[TPN_NAX], still;                 /* the highest speed of these axes; the speed along the way that the others allow */
     double H[TP3_RUN_VIEW], da[TP3_RUN_VIEW], dj[TP3_RUN_VIEW]; /* a piece: its length, and what the speed can change from sample to sample (fast_rise) */
-    double feed[2][TP3_RUN_VIEW], J[TP3_RUN_VIEW];      /* its feed as programmed, and the highest it may be wanted for; the jerk limit along the way */
+    double ask[2][TP3_RUN_VIEW], feed[2][TP3_RUN_VIEW][3];      /* [0] with the feed as programmed, [1] with the highest one it may be wanted for: the lowest speed one of its lines asks for along its own way; and the lowest feed of
+                                                 * the program for what its F counts (HUGE_VAL = none) */
+    double floor[TP3_RUN_VIEW], J[TP3_RUN_VIEW];        /* 1 where its lines go in one group of the feed only: the curve is never faster than on them; the jerk limit along the way */
     fast_row f1[TP3_RUN_VIEW][FAST_AT], f2[TP3_RUN_VIEW][FAST_AT], f3[TP3_RUN_VIEW][FAST_AT], fp[TP3_RUN_VIEW][FAST_ON + FAST_PTS];
     int np[TP3_RUN_VIEW], near[TP3_RUN_VIEW][FAST_ON + FAST_PTS];       /* samples for the distance, the sample of the profile next to each */
     double on[TP3_RUN_VIEW][FAST_ON + FAST_PTS][TPN_NAX];       /* the lines there */
@@ -728,20 +729,24 @@ static double fast_rise(double v, int i)
 
 /* the speed profile of the curve with this feed, and its time; the speed at both ends is free. The rules of the planner: a piece in which the curve is longer than the programmed way gets less feed from end to end, so that the tool keeps to the feed (run_piece);
  * an axis keeps to its speed at every place, by the direction of the curve there (top_at in tp3g_axis.c) */
-static void fast_time(fast_curve *c, const double *feed)
+static void fast_time(fast_curve *c, int set)
 {
     double u = 0.0;
-    int i, j, k;
+    int i, j, k, g;
     for (i = 0; i < fw.n; i++) {
-        double most = 1.0, lim;
-        for (j = 0; j < FAST_AT; j++) {
-            double d = fw.even;
-            for (k = 0; k < fw.na; k++) {
-                d += fw.in[k] ? c->d1[i][j][k] * c->d1[i][j][k] : 0.0;
+        double lim = fmin(fw.still, fw.ask[set][i]);
+        for (g = 0; g < 3; g++) {
+            const double feed = fw.feed[set][i][g];
+            double most = fw.floor[i];
+            for (j = 0; j < FAST_AT && feed < HUGE_VAL; j++) {
+                double d = fw.flat[g];
+                for (k = 0; k < fw.na; k++) {
+                    d += fw.grp[k] == g ? c->d1[i][j][k] * c->d1[i][j][k] : 0.0;
+                }
+                most = fmax(most, d);
             }
-            most = fmax(most, d);
+            lim = fmin(lim, feed / sqrt(most));
         }
-        lim = fmin(fw.still, feed[i] / sqrt(most));
         for (j = 0; j < FAST_AT; j++) {
             double m2 = 0.0, m3 = 0.0, v = lim;
             for (k = 0; k < fw.na; k++) {
@@ -780,14 +785,11 @@ static double fast_uneven(const fast_curve *c, int i, int j, double *e)
     double l = fw.even, a = 0.0, b = 0.0;
     int k;
     for (k = 0; k < fw.na; k++) {
-        const double d1 = c->d1[i][j][k], d2 = c->d2[i][j][k];
-        e[k] = 0.0;
-        if (fw.in[k]) {
-            e[k] = d1;
-            l += d1 * d1;
-            a += d1 * d2;
-            b += d2 * d2 + d1 * c->d3[i][j][k];
-        }
+        const double d1 = c->d1[i][j][k], d2 = c->d2[i][j][k], w = fw.len[k];
+        e[k] = d1;
+        l += w * d1 * d1;
+        a += w * d1 * d2;
+        b += w * (d2 * d2 + d1 * c->d3[i][j][k]);
     }
     l = sqrt(fmax(l, 1e-6));
     for (k = 0; k < fw.na; k++) {
@@ -809,7 +811,7 @@ static void fast_judge(fast_curve *c)
 {
     double e[TPN_NAX], old = 0.0;
     int i, j, last = 0;
-    fast_time(c, fw.feed[0]);
+    fast_time(c, 0);
     c->rough = c->sum = c->acc = 0.0;
     c->less = c->turns = 0;
     for (i = 0; i < fw.n; i++) {
@@ -861,19 +863,19 @@ static int fast_begin(const tp3_run *r, int first, int n)
     memset(fw.keep, 0, sizeof fw.keep);
     fw.na = 0;
     fw.even = 0.0;
+    memset(fw.flat, 0, sizeof fw.flat);
     for (a = 0; a < TPN_NAX; a++) {             /* an axis without a tolerance of its own goes evenly with the way: it has nothing to round */
-        const int in = r->grp == (a < 3 ? 0 : a < 6 ? 2 : 1);
+        const int grp = a < 3 ? 0 : a < 6 ? 2 : 1;
+        const double len = grp == 2 ? tp3_way_turn * tp3_way_turn : 1.0;
         double most = 0.0;
         for (i = 0; i <= fw.n && r->w.v[a] < 1e8; i++) {
             most = fmax(most, fmax(fabs(p[i].t.v[a] - p[0].t.v[a]), fabs(p[i].k.v[a])));
         }
-        if (a >= 3 && a < 6 && (most > 1e-12 || fabs(p[0].t.v[a]) > 1e-12)) {
-            return 0;                           /* where A B C move, the planner does not calculate axis by axis (tp3g_path_plain); this calculation is made for that way */
-        }
         if (most > 1e-12) {
             k = fw.na++;
             fw.ax[k] = a;
-            fw.in[k] = in;
+            fw.grp[k] = grp;
+            fw.len[k] = len;
             fw.w[k] = r->w.v[a];
             fw.vel[k] = r->ax.vel[a];
             fw.a1[k] = 1.0 / (FAST_A * r->ax.acc[a]);
@@ -884,7 +886,8 @@ static int fast_begin(const tp3_run *r, int first, int n)
                 fw.now.z[i][2][k] = p[i].k.v[a];
             }
         } else {
-            fw.even += in ? p[0].t.v[a] * p[0].t.v[a] : 0.0;
+            fw.even += len * p[0].t.v[a] * p[0].t.v[a];
+            fw.flat[grp] += p[0].t.v[a] * p[0].t.v[a];
             fw.still = fabs(p[0].t.v[a]) > 1e-12 ? fmin(fw.still, r->ax.vel[a] / fabs(p[0].t.v[a])) : fw.still;
         }
     }
@@ -893,11 +896,19 @@ static int fast_begin(const tp3_run *r, int first, int n)
         const unsigned from = at(r, s), to = at(r, p[i + 1].s), step = (to - from + FAST_PTS - 1) / FAST_PTS;     /* a piece never ends on a point (RUN_OFF) */
         double A = HUGE_VAL, J = HUGE_VAL;
         unsigned l;
-        fw.feed[0][i] = fw.feed[1][i] = HUGE_VAL;
+        for (j = 0; j < 3; j++) {
+            fw.feed[0][i][j] = fw.feed[1][i][j] = HUGE_VAL;
+        }
+        fw.floor[i] = 1.0;
+        fw.ask[0][i] = fw.ask[1][i] = HUGE_VAL;
         for (l = from; l <= to; l++) {
             const tp3_rline *q = line(r, l);
-            fw.feed[0][i] = fmin(fw.feed[0][i], q->feed);
-            fw.feed[1][i] = fmin(fw.feed[1][i], q->want);
+            const tp3_rfeed *f = &q->f;
+            fw.feed[0][i][f->grp] = fmin(fw.feed[0][i][f->grp], f->all ? f->feed : f->prog);
+            fw.feed[1][i][f->grp] = fmin(fw.feed[1][i][f->grp], f->all ? f->want : f->top);
+            fw.ask[0][i] = fmin(fw.ask[0][i], f->feed);
+            fw.ask[1][i] = fmin(fw.ask[1][i], f->want);
+            if (!f->all) fw.floor[i] = 1e-12;
             for (a = 0; a < TPN_NAX; a++) {
                 const double t = fabs(q->t.v[a]);
                 if (t > 1e-12) {
@@ -953,7 +964,7 @@ static void fast_weigh(int round)
             fw.calm[i][j] = round == 0 ? top : top ? fmax(fw.calm[i][j], 0.1) * fmin(3.0, fmax(1.0 / 3.0, share)) : fw.calm[i][j] / 3.0;
             for (k = 0; k < fw.na; k++) {
                 const double g3 = v * v * v * fw.j1[k];
-                fw.o4[i][j][k] = fw.in[k] ? fw.calm[i][j] * h * g3 * g3 : 0.0;
+                fw.o4[i][j][k] = fw.calm[i][j] * h * g3 * g3;
                 fw.goal[i][j][k] = c->d3[i][j][k] - q * e[k];
             }
         }
@@ -1228,7 +1239,7 @@ static void fast(tp3_run *r)
     }
     memcpy(fw.now.z, fw.best, sizeof fw.best);
     fast_see(&fw.now);
-    fast_time(&fw.was, fw.feed[1]);
+    fast_time(&fw.was, 1);
     for (round = 0; round < (int)(sizeof back / sizeof back[0]); round++) {     /* not slower with the highest feed, and every piece of it inside? If not, with more of the start in it, as long as that is better too */
         tp3_rknot p[TP3_RUN_VIEW + 1];
         memcpy(p, r->pl + first, (size_t)(fw.n + 1) * sizeof p[0]);
@@ -1236,7 +1247,7 @@ static void fast(tp3_run *r)
         if (!(fast_cost(&fw.mix, T, rough) < HUGE_VAL)) {
             return;
         }
-        fast_time(&fw.mix, fw.feed[1]);
+        fast_time(&fw.mix, 1);
         if (!(fw.mix.T <= fw.was.T * (1.0 + 1e-9))) {
             continue;
         }

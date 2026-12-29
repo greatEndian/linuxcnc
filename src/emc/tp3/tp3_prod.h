@@ -16,6 +16,7 @@
 #define TP3_PROD_H
 #include <stdint.h>
 #include "tp3g_intake.h"
+#include "tp3_rprime.h"
 
 /* event kinds of the producer trace (column kind of OUT.prod) */
 enum {
@@ -162,7 +163,7 @@ enum {
 #ifdef TP3G_HANDOFF_H
 /* the planner thread (L3): 0 = taken; TP3P_JR_ARG / TP3P_JR_SID (checked first, nothing copied); -1 = no producer thread or a section already posted, running
  * or done (as tp3_prod_post; nothing copied); TP3P_JR_CE_BASE + code = the copy was refused. chunk_prod / ev_chunk as tp3_prod_post (the section's closing chunk) */
-int tp3_prod_post_job(const tp3g_ho_job *j, const double *rowR, uint64_t chunk_prod, uint64_t ev_chunk);   /* rowR = the private |r'| bound of each of the job's n rows (>= 1, finite), copied beside the job; NULL = off, bit for bit as before */
+int tp3_prod_post_job(const tp3g_ho_job *j, const tp3_rp_row *rowR, uint64_t chunk_prod, uint64_t ev_chunk);   /* rowR = the private |r'| bound of each of the job's n rows (>= 1, finite) and its factor of the slider, copied beside the job; NULL = off, bit for bit as before */
 /* limits axis by axis (tp3_prod_axes.h): the piece of every chunk, before its rows come; and for a configuration whether they are wanted, with its limits */
 void tp3_prod_piece(uint64_t epoch, uint64_t seq, double s0, const tp3_piece *q);
 void tp3_prod_axes(uint64_t cfg_id, int on, const double *lim);
@@ -173,8 +174,8 @@ double tp3_prod_reserve(void);                          /* the least time in ms 
 uint64_t tp3_prod_act(double *ms, double *feed);        /* the move realtime is in, 0 = none yet; its clock, and the feed factor in effect, 0 in a pause: from its report (at most 2 ms old), for estimates only */
 int tp3_prod_dry(void);         /* 1 = the running open job needs path beyond all rows handed over so far, and the machine stands (or has not been started on it): only new rows change that */
 /* (R-A): the open-prefix job (tp3_prod.c) */
-int tp3_prod_post_open(const tp3g_ho_job *j, const double *rowR, const uint64_t *rowq, const uint64_t *rowi, const uint8_t *rowz, uint64_t chunk_prod, uint64_t chunk_next, uint64_t ev_chunk, int whole);     /* rowz = 1: the row ends at a planned stop inside the job */     /* chunk_next = the seq of the chunk that comes after the ring count chunk_prod; whole = 1: these are all rows of the job, it is closed with the post */
-int tp3_prod_append(uint64_t sid, int from, int n, const tp3g_row *rows, const double *rowF, const double *rowR, const uint64_t *rowq, const uint64_t *rowi, const uint8_t *rowz);   /* 0 = accepted */
+int tp3_prod_post_open(const tp3g_ho_job *j, const tp3_rp_row *rowR, const uint64_t *rowq, const uint64_t *rowi, const uint8_t *rowz, uint64_t chunk_prod, uint64_t chunk_next, uint64_t ev_chunk, int whole);     /* rowz = 1: the row ends at a planned stop inside the job */     /* chunk_next = the seq of the chunk that comes after the ring count chunk_prod; whole = 1: these are all rows of the job, it is closed with the post */
+int tp3_prod_append(uint64_t sid, int from, int n, const tp3g_row *rows, const double *rowF, const tp3_rp_row *rowR, const uint64_t *rowq, const uint64_t *rowi, const uint8_t *rowz);   /* 0 = accepted */
 int tp3_prod_close(uint64_t sid, int n);      /* 0 = accepted */
 #define TP3P_APPEND_NOROOM 4
 int tp3_prod_tail(int *holder);              /* the producer's floor of the open job (acquire) */

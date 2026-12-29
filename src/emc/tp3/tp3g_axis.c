@@ -105,7 +105,6 @@ struct tp3g_axis {
     double cend;                  /* the true end of the way; far away as long as more rows may come */
     double vfmax, J, A;           /* largest feed of the rows so far; the smallest Jp and Ap of the stretches in view (1e30: none yet) */
     unsigned axes;
-    int other;                    /* a piece on which the way is no measure for an axis has come into view */
     double dm, dmp, D, hz0, vmin, bl, vg, tau;
     int closed;                   /* the end is the true one: at rest there */
     double v2;                    /* the present speed, squared */
@@ -204,8 +203,6 @@ void tp3g_axis_counters(tp3g_axis *a, tp3g_axis_counts *c)
     memset(&a->cnt, 0, sizeof a->cnt);
 }
 
-int tp3g_axis_other(const tp3g_axis *a) { return a->other; }
-
 void tp3g_axis_begin(tp3g_axis *a, const tpn_axlim *lim, tp3g_axis_row row, void *ctx, int words)
 {
     int i;
@@ -232,7 +229,6 @@ void tp3g_axis_begin(tp3g_axis *a, const tpn_axlim *lim, tp3g_axis_row row, void
     a->vfmax = 0;
     a->J = a->A = 1e30;
     a->axes = 0;
-    a->other = 0;
     a->nds.lo = a->nds.hi = a->ndp.lo = a->ndp.hi = 0;
     a->pend = 0;
     a->now = a->asked = 0;
@@ -373,7 +369,6 @@ static int pull(tp3g_axis *a)
         g->vf = fmin(g->vf, g->vs);
         g->vp = fmin(g->vp, g->vs);
     }
-    a->other |= !tp3g_path_plain(&g->p);
     a->begun = 1;    /* the row cursor is in use: find does not set it again */
     a->shi++;
     row_keep(a, &w);

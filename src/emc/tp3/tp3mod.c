@@ -479,16 +479,15 @@ static int cfg_compare(void)           /* 0 unchanged, 1 increase only, 2 some d
 }
 
 /* what motion and task know about each queued move; indexed by iseq */
-#define ER_TURNS 0x80u                  /* in the word of enables and kind (x4_er): the move turns A B C alone and the velocity slider would slow it: no slider limit, as in tp.c. The planner ends a section where this word changes */
 typedef struct {
     int id;
     struct state_tag_t tag;
     int canon_type;
     unsigned char enables;
-    unsigned char turns;                /* ER_TURNS or 0 */
+    unsigned char grp;                  /* what its feed counts (feed_group) */
     char atspeed;
     double vel;                         /* programmed feed */
-    double vplan;                       /* the same in the measure the planner plans the move in (planned_vel) */
+    double vplan;                       /* the same along the way of the planner, over all axes: is it too slow to be planned? (feed0_rt_hold) */
     EmcPose end;
     syncdio_t syncdio;                  /* synced IO to apply when the move starts */
     int sync;                           /* P3.8: TC_SYNC_* */
@@ -1184,16 +1183,25 @@ static struct {
     int queued;
 } x4_status_source;
 
+/* Where more than X Y Z moves, the length that the feed of a move counts (grp, feed_group) is only a part of the way (tp3planner.c, whole_way). LinuxCNC shows the speed and the distance along that length */
+static double shown_share(tpn_vec const *d, int grp)
+{
+    double const q[3] = { d->v[0] * d->v[0] + d->v[1] * d->v[1] + d->v[2] * d->v[2], d->v[6] * d->v[6] + d->v[7] * d->v[7] + d->v[8] * d->v[8],
+        d->v[3] * d->v[3] + d->v[4] * d->v[4] + d->v[5] * d->v[5] };
+    return grp == 0 && q[1] + q[2] == 0.0 ? 1.0 : sqrt(q[grp]);
+}
+
 static void update_status(TP_STRUCT * const tp, tpn_vec const *d1, int have_piece, double s1)
 {
     uint64_t depth = iseq_next - iseq_done;
+    double const share = have_piece && depth > 0 ? shown_share(d1, seg_of(current_iseq())->grp) : 1.0;
     int at_rest = ex.x.v == 0.0 && ex.x.a == 0.0 && !ex.land_active;
     tp->depth = (int)depth;
     tp->activeDepth = depth > 0 ? 1 : 0;
     tp->done = depth == 0 && at_rest && ex.st != TP3_FAULT && !x3s.held_land_rs;   /* R-1: a FAULT never ends a program as done */
     mot_status->tcqlen = (int)depth;
     /* a speed, also in a reverse run (as stock); R-1: none while the output is held (the tool stands) */
-    mot_status->current_vel = pose_held ? 0.0 : fabs(ex.x.v);
+    mot_status->current_vel = pose_held ? 0.0 : fabs(ex.x.v) * share;
     mot_status->current_acc = pose_held ? 0.0 : ex.x.a;
     mot_status->current_jerk = (ex.x.a - last_a) / ex.T;
     last_a = ex.x.a;
@@ -1234,6 +1242,7 @@ static void update_status(TP_STRUCT * const tp, tpn_vec const *d1, int have_piec
         double s0;                                   /* backwards: what is left down to the move's start */
         mot_status->distance_to_go = tp3_exec_move_start(&ex, current_iseq(), &s0) ? fmax(0.0, ex.x.s - s0) : 0.0;
     }
+    mot_status->distance_to_go *= share;
     emcPoseSub(&sg->end, &tp->currentPos, &mot_status->dtg);
     double m = sqrt(d1->v[0] * d1->v[0] + d1->v[1] * d1->v[1] + d1->v[2] * d1->v[2]);
     if (tp->reverse_run == TC_DIR_REVERSE) {
@@ -1880,8 +1889,8 @@ static void x4_observe(TP_STRUCT *tp, long period, int feed0_hold)
         nb = x4_bits(net);
         fb = x4_bits(fsf);
         rb = x4_bits(fsr);
-        vb = sg->turns ? 0u : x4_bits(tp->vLimit);      /* 0 = none */
-        er = (uint64_t)sg->enables | sg->turns | (route << 8);
+        vb = x4_bits(tp->vLimit);       /* 0 = none. It limits what LinuxCNC counts, and no turn of A B C alone (tp3_rprime.h, slide) */
+        er = (uint64_t)sg->enables | (route << 8);
         double raw_feed = mot_status->feed_scale, raw_rapid = mot_status->rapid_scale;
         unsigned available = (tp3_isfinite(raw_feed) && raw_feed >= 0.0 && raw_feed <= maxfs) |
             ((tp3_isfinite(raw_rapid) && raw_rapid >= 0.0 && raw_rapid <= maxfs) << 1);
@@ -2373,7 +2382,7 @@ int tpRunCycle(TP_STRUCT * tp, long period)
             feed = fabs(sp->spindleSpeedIn) * sg->upr;   /* G95: per revolution of the measured spindle */
         }
         vt = tp3_ovr_mul(feed, scale);          /* never above the exact feed x override */
-        if (!sg->turns && vt > tp->vLimit && (tp->vLimit > 0.0 || (sg->sync != TC_SYNC_POSITION && sg->kind != TP3_IN_TAP))) {
+        if (vt > tp->vLimit && (tp->vLimit > 0.0 || (sg->sync != TC_SYNC_POSITION && sg->kind != TP3_IN_TAP))) {
             vt = tp->vLimit;                    /* 0 stands still */
         }
         in.feed_caps = 1;
@@ -3107,7 +3116,7 @@ int tpEndOfPath(TP_STRUCT * const tp)
 static int queue_move(TP_STRUCT * const tp, int kind, EmcPose const *end, PmCartesian const *center,
         PmCartesian const *normal, int turn, int canon_motion_type, double vel, double ini_maxvel,
         double acc, double ini_maxjerk, unsigned char enables, char atspeed, struct state_tag_t tag,
-        double tscale, double vlimit_scale);
+        double tscale);
 
 int tpAddRigidTap(TP_STRUCT * const tp, EmcPose end, double vel, double ini_maxvel,
         double acc, double ini_maxjerk, unsigned char enables, double scale,
@@ -3131,7 +3140,7 @@ int tpAddRigidTap(TP_STRUCT * const tp, EmcPose end, double vel, double ini_maxv
      * motion type) */
     EmcPose start = tp->goalPos;
     int r = queue_move(tp, TP3_IN_TAP, &end, 0, 0, 0, 0, vel, ini_maxvel, acc, ini_maxjerk, enables, 1, tag,
-            scale, 1.0);
+            scale);
     if (r == TP_ERR_OK) {
         tp->goalPos = start;
     } else if (r < 0) {
@@ -3245,22 +3254,32 @@ int tp3_program_over(void)
     return told;
 }
 
-/* The speed of a move in the measure the planner plans it in, for the rule that a move too slow to be planned is held (feed0_rt_hold). It is the measure of LinuxCNC, along X Y Z (else U V W, else A B C), except for a
- * turn with so little of that way beside it that it cannot carry the limits: there the planner measures the turn (tp3planner.c, arrive), and so does this, by the same test on the same record */
-static double planned_vel(tp3_intake const *r, tpn_geom const *g)
+/* What the feed of a move counts: 0 X Y Z, else 1 U V W, else 2 A B C (tp3_rprime_leg_group). more: something else moves beside it. way: how many times as long a line is over all axes (tp3_rprime_way), the measure of the
+ * planner */
+static int feed_group(int kind, EmcPose const *p, EmcPose const *q, int *more, double *way)
 {
-    double const *v = g->g.v;
-    double const turn = sqrt(v[3] * v[3] + v[4] * v[4] + v[5] * v[5]), uvw = sqrt(v[6] * v[6] + v[7] * v[7] + v[8] * v[8]);
-    int const little = r->vel < FEED_STAND || (r->acc > 0.0 && r->acc < TP3_A_MIN)
-        || (r->planner_type == 1 && r->ini_maxjerk > 0.0 && r->ini_maxjerk < TP3_J_MIN);
-    return little && r->kind == TP3_IN_LINE && r->sync == 0 && turn > 1001.0 * fmax(1.0, uvw) ? r->vel * turn : r->vel;
+    double const x = q->tran.x - p->tran.x, y = q->tran.y - p->tran.y, z = q->tran.z - p->tran.z;
+    double const a = q->a - p->a, b = q->b - p->b, c = q->c - p->c, u = q->u - p->u, v = q->v - p->v, w = q->w - p->w;
+    double const xyz = x * x + y * y + z * z, uvw = u * u + v * v + w * w, abc = a * a + b * b + c * c;
+    int const grp = kind == TP3_IN_ARC || xyz > 1e-18 ? 0 : uvw > 1e-18 ? 1 : 2;
+    *more = grp == 0 ? uvw + abc > 0.0 : grp == 1 ? xyz + abc > 0.0 : 0;        /* beside A B C there is only a hair, or one of the first two */
+    *way = kind == TP3_IN_ARC ? 1.0 : sqrt((xyz + uvw + abc) / (grp == 0 ? xyz : grp == 1 ? uvw : abc));    /* none of them is 0: a move without length was refused */
+    return grp;
+}
+
+/* The F of the program in mm/s, for a move on which more goes on than F counts: what LinuxCNC hands over is cut down to the limits of the axes, and beside this move that number is wrong (tp3_rprime_feed).
+ * -1 = the move has no such F: a rapid, G93, G95 */
+static double program_feed(int canon_motion_type, struct state_tag_t const *tag)
+{
+    double const f = tag->fields_float[GM_FIELD_FLOAT_FEED] * (tag->packed_flags & (1UL << GM_FLAG_UNITS) ? 25.4 : 1.0) / 60.0;
+    return canon_motion_type != EMC_MOTION_TYPE_TRAVERSE && (tag->packed_flags & (1UL << GM_FLAG_FEED_UPM)) && f > 0.0 && f < 1e9 ? f : -1.0;
 }
 
 /* one move into the intake ring and the segment table (O(1), no planning) */
 static int queue_move(TP_STRUCT * const tp, int kind, EmcPose const *end, PmCartesian const *center,
         PmCartesian const *normal, int turn, int canon_motion_type, double vel, double ini_maxvel,
         double acc, double ini_maxjerk, unsigned char enables, char atspeed, struct state_tag_t tag,
-        double tscale, double vlimit_scale)
+        double tscale)
 {
     int i;
     if (tp3_program_over()) {
@@ -3366,9 +3385,7 @@ static int queue_move(TP_STRUCT * const tp, int kind, EmcPose const *end, PmCart
     r->epoch = ex.epoch;
     r->kind = kind;
     r->canon_type = canon_motion_type | (per_rev && canon_motion_type != EMC_MOTION_TYPE_TRAVERSE ? TP3_CT_PER_REV : 0);
-    const unsigned char turns = vlimit_scale == 0.0 && row_sync == TC_SYNC_NONE
-        && tp->vLimit < fmin(ini_maxvel, tp3_ovr_mul(vel, fmax(1.0, mot_config->maxFeedScale))) ? ER_TURNS : 0u;
-    r->x4_er = (uint64_t)(unsigned char)enables | turns |
+    r->x4_er = (uint64_t)(unsigned char)enables |
         ((uint64_t)(canon_motion_type == EMC_MOTION_TYPE_TRAVERSE ? TP3_X4_ROUTE_RAPID : TP3_X4_ROUTE_FEED) << 8);
     r->term_cond = tp->termCond;
     r->tolerance = tp->tolerance;
@@ -3392,9 +3409,16 @@ static int queue_move(TP_STRUCT * const tp, int kind, EmcPose const *end, PmCart
     r->max_feed_scale = (per_rev ? REV_ROOM : 1.0) * mot_config->maxFeedScale;
     r->planner_type = mot_status->planner_type;
     r->atspeed = atspeed || rev_edge;           /* outside realtime this word only means: an exact stop before the move (tp3_must_stop); also where feed per revolution begins or ends */
+    int more;
+    double way;
+    int const grp = feed_group(kind, &r->start, end, &more, &way);
     r->sync = row_sync;
     r->spindle = tp->spindle.spindle_num;
-    r->uu_per_rev = tp->synchronized && !per_rev ? tp->uu_per_rev : 0.0;
+    if (r->sync) {
+        r->uu_per_rev = tp->uu_per_rev;
+    } else if (more) {
+        r->fword = program_feed(canon_motion_type, &tag);
+    }
     if (kind == TP3_IN_TAP) {
         r->tap_scale = tscale;
     } else {
@@ -3410,7 +3434,6 @@ static int queue_move(TP_STRUCT * const tp, int kind, EmcPose const *end, PmCart
         }
         r->rhash = h;
     }
-    double const vplan = planned_vel(r, &g);
     atomic_store_explicit(&segi->intake.prod, p + 1, memory_order_release);
 
     tp3_seg *sg = seg_of(iseq_next);
@@ -3418,10 +3441,10 @@ static int queue_move(TP_STRUCT * const tp, int kind, EmcPose const *end, PmCart
     sg->tag = tag;
     sg->canon_type = canon_motion_type;
     sg->enables = enables;
-    sg->turns = turns;
+    sg->grp = grp;
     sg->atspeed = atspeed;
     sg->vel = vel;
-    sg->vplan = vplan;
+    sg->vplan = vel * way;
     sg->end = *end;
     sg->sync = row_sync;
     sg->spindle = tp->synchronized ? tp->spindle.spindle_num : 0;
@@ -3461,11 +3484,12 @@ int tpAddLine(TP_STRUCT * const tp, EmcPose end, int canon_motion_type,
     if (!tp || !segi) {
         return TP_ERR_FAIL;
     }
+    (void)vlimit_scale;                 /* what the velocity slider counts follows from the axes that move (tp3_rprime.h, slide) */
     if (indexrotary != -1) {
         return tp3_refuse("motion of a locking rotary indexer");
     }
     return queue_move(tp, TP3_IN_LINE, &end, 0, 0, 0, canon_motion_type, vel, ini_maxvel, acc,
-            ini_maxjerk, enables, atspeed, tag, 0.0, vlimit_scale);        /* 0: a move of rotary axes only; 1: X Y Z U V W; another value only with [AXIS_x]TYPE unlike the letter */
+            ini_maxjerk, enables, atspeed, tag, 0.0);
 }
 
 int tpAddCircle(TP_STRUCT * const tp, EmcPose end, PmCartesian center,
@@ -3473,11 +3497,12 @@ int tpAddCircle(TP_STRUCT * const tp, EmcPose end, PmCartesian center,
         double ini_maxvel, double acc, double ini_maxjerk, double vlimit_scale,
         unsigned char enables, char atspeed, struct state_tag_t tag)
 {
+    (void)vlimit_scale;                 /* as in tpAddLine */
     if (!tp || !segi) {
         return TP_ERR_FAIL;
     }
     return queue_move(tp, TP3_IN_ARC, &end, &center, &normal, turn, canon_motion_type, vel, ini_maxvel,
-            acc, ini_maxjerk, enables, atspeed, tag, 0.0, vlimit_scale);
+            acc, ini_maxjerk, enables, atspeed, tag, 0.0);
 }
 
 int tpGetPos(TP_STRUCT const * const tp, EmcPose * const pos)
