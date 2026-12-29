@@ -4764,8 +4764,10 @@ static int open_grow(void *ctx, long c, double stop_x)
         if (!open_early(r) && (r->gclosed || !r->at_rest || k > r->at_rest))     /* wait only at rest on the end of the driven rows, and before START until the checker has sealed what is out */
             return k;
         beat();
-        if (alive(r))
+        if ((r->abort_why = alive(r)) != 0) {       /* a Stop while it waits here: the reason is kept. Without one the end counts as a failure of the generator, and no later program would start */
+            r->gen_stop = 1;
             return k;
+        }
         pump_ck(); if (r->at_rest && !hjob.taken) r->dry_g = r->submitted_g;
         /* The generator stands at the end of what realtime can hold and waits for the machine, until IN_LEAD ms before its next step is due. What is finished must not wait with it in a group that is not full: up to seven steps, and
          * the first of them would be due before the wait ends. They go out as soon as nothing is queued in front of them. Not where the known path ends (by_rows): there the job goes on from the rest of the machine */
@@ -4944,8 +4946,8 @@ next_frame:
             if (!r->abort_why && !r->restart_wait) r->abort_why = alive(r);
             if (r->restart_wait || r->abort_why) {
                 q_flush(r);
-                if (r->restart_wait) { if (!moving && !adopted_sid) atomic_store_explicit(&segc->steps.x4_abandon, r->sid, memory_order_release); }
-                else { res->abort_why = r->abort_why; if (!moving) tp3_prod_event(TP3P_EV_ABORT, (uint64_t)res->abort_why, 0u, 0u); }
+                if (!moving && !adopted_sid) atomic_store_explicit(&segc->steps.x4_abandon, r->sid, memory_order_release);      /* after a Stop as well: cancel_release waits until the checker has retired this publication */
+                if (!r->restart_wait) { res->abort_why = r->abort_why; if (!moving) tp3_prod_event(TP3P_EV_ABORT, (uint64_t)res->abort_why, 0u, 0u); }
                 return;
             }
         }
