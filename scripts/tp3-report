@@ -130,7 +130,7 @@ def main(args):
     if log:
         name, _, about = log["NC program"].rpartition(" (")
         about = about.rstrip(")")
-        code = None if without else read(name)
+        code = None if without else read(os.path.join(os.path.dirname(ini), name))      # OPEN_FILE counts from the folder of the machine file
         program = "%s, %s" % (os.path.basename(name), about)
         if without:
             notes.append("the NC program and its name are left out, and so are LinuxCNC's own messages")
