@@ -75,6 +75,8 @@ int usrmotIniLoad(const char *filename)
     return 0;
 }
 
+emcmot_line_t usrmotMoreLines[EMCMOT_MORE_LINES];
+
 /* writes command from c */
 int usrmotWriteEmcmotCommand(emcmot_command_t * c)
 {
@@ -85,6 +87,10 @@ int usrmotWriteEmcmotCommand(emcmot_command_t * c)
     if (!MOTION_ID_VALID(c->id)) {
         log_error("USRMOT: ERROR: invalid motion id: {}\n", c->id);
 	return EMCMOT_COMM_INVALID_MOTION_ID;
+    }
+    if (c->command == EMCMOT_SET_LINE && (c->nmore < 0 || c->nmore > EMCMOT_MORE_LINES)) {
+        log_error("USRMOT: ERROR: invalid number of moves: {}\n", c->nmore);
+	return EMCMOT_COMM_ERROR_COMMAND;
     }
 
     c->commandNum = ++commandNum;
@@ -98,6 +104,9 @@ int usrmotWriteEmcmotCommand(emcmot_command_t * c)
     /* copy entire command structure to shared memory */
     rtapi_mutex_get(&emcmotStruct->command_mutex);
     *emcmotCommand = *c;
+    if (c->command == EMCMOT_SET_LINE) {
+	memcpy(emcmotStruct->more, usrmotMoreLines, c->nmore * sizeof(emcmot_line_t));
+    }
     rtapi_mutex_give(&emcmotStruct->command_mutex);
 
     /* poll for receipt of command */

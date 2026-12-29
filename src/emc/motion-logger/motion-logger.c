@@ -450,15 +450,18 @@ int main(int argc, char* argv[]) {
                 break;
 
             case EMCMOT_SET_LINE:
-                log_print(
-                    "SET_LINE x=%.6g, y=%.6g, z=%.6g, a=%.6g, b=%.6g, c=%.6g, u=%.6g, v=%.6g, w=%.6g, id=%d, motion_type=%d, vel=%.6g, ini_maxvel=%.6g, acc=%.6g, turn=%d\n",
-                    c->pos.tran.x, c->pos.tran.y, c->pos.tran.z,
-                    c->pos.a, c->pos.b, c->pos.c,
-                    c->pos.u, c->pos.v, c->pos.w,
-                    c->id, c->motion_type,
-                    c->vel, c->ini_maxvel,
-                    c->acc, c->turn
-                );
+                for (int i = -1; i < c->nmore && i < EMCMOT_MORE_LINES; i++) {
+                    const emcmot_line_t m = i < 0 ? emcmot_first_line(c) : emcmotStruct->more[i];
+                    log_print(
+                        "SET_LINE x=%.6g, y=%.6g, z=%.6g, a=%.6g, b=%.6g, c=%.6g, u=%.6g, v=%.6g, w=%.6g, id=%d, motion_type=%d, vel=%.6g, ini_maxvel=%.6g, acc=%.6g, turn=%d\n",
+                        m.pos.tran.x, m.pos.tran.y, m.pos.tran.z,
+                        m.pos.a, m.pos.b, m.pos.c,
+                        m.pos.u, m.pos.v, m.pos.w,
+                        m.id, m.motion_type,
+                        m.vel, m.ini_maxvel,
+                        m.acc, m.turn
+                    );
+                }
                 break;
 
             case EMCMOT_SET_CIRCLE:

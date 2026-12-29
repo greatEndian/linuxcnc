@@ -369,6 +369,9 @@ extern int emcTrajForward();
 extern int emcTrajStep();
 extern int emcTrajResume();
 extern int emcTrajDelay(double delay);
+/* a straight move that goes to motion behind the next emcTrajLinearMove, in the same command */
+extern void emcTrajMoreLine(const EmcPose& end, int type, double vel, double ini_maxvel, double acc, double ini_maxjerk,
+                            double vlimit_scale, int indexer_jnum, int id, StateTag const &tag);
 extern int emcTrajLinearMove(const EmcPose& end, int type, double vel,
                              double ini_maxvel, double acc, double ini_maxjerk,
                              double vlimit_scale, int indexer_jnum);

@@ -713,6 +713,12 @@ For more information on the motion controller see the <<sec:motion,Motion>> sect
   This parameter affects the polling interval when waiting for motion to complete, when executing a pause instruction, and when accepting a command from a user interface.
   There is usually no need to change this number.
   Defaults to 0.100 if omitted.
+* `LINES_PER_COMMAND = 8` -
+  How many straight moves of a program TASK may hand to motion in one command (1 to 8).
+  Motion takes one command per servo cycle, so this limits how many program lines per second can be run.
+  1 hands over one move per command.
+  If omitted: with the planner tp3 one per 125 microseconds of servo period, at most 8 (8 at 1 ms, 2 at 250 us); with any other planner 1.
+  With LinuxCNC's own planners each further move adds to the time of the motion command handler.
 
 [[sub:ini:sec:hal]]
 === [HAL] section(((INI File,Sections,[HAL] Section)))

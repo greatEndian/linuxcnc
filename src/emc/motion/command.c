@@ -496,6 +496,80 @@ STATIC int is_feed_type(int motion_type)
 }
 
 
+/* one straight move of EMCMOT_SET_LINE into the queue of the planner. Requires
+   motion enabled, coordinated mode, not on limits. Non-zero: refused. */
+STATIC int add_line(const emcmot_line_t *m)
+{
+    char issue_atspeed = 0;
+
+    if (!GET_MOTION_COORD_FLAG() || !GET_MOTION_ENABLE_FLAG()) {
+	reportError(_("need to be enabled, in coord mode for linear move"));
+	emcmotStatus->commandStatus = EMCMOT_COMMAND_INVALID_COMMAND;
+	SET_MOTION_ERROR_FLAG(1);
+	return 1;
+    } else if (!inRange(m->pos, m->id, "Linear")) {
+	reportError(_("invalid params in linear command"));
+	emcmotStatus->commandStatus = EMCMOT_COMMAND_INVALID_PARAMS;
+	tpAbort(&emcmotInternal->coord_tp);
+	SET_MOTION_ERROR_FLAG(1);
+	return 1;
+    } else if (!limits_ok()) {
+	reportError(_("can't do linear move with limits exceeded"));
+	emcmotStatus->commandStatus = EMCMOT_COMMAND_INVALID_PARAMS;
+	tpAbort(&emcmotInternal->coord_tp);
+	SET_MOTION_ERROR_FLAG(1);
+	return 1;
+    }
+
+	if(emcmotStatus->atspeed_next_feed && is_feed_type(m->motion_type) ) {
+		issue_atspeed = 1;
+		emcmotStatus->atspeed_next_feed = 0;
+	}
+	if(!is_feed_type(m->motion_type) &&
+			emcmotStatus->spindle_status[emcmotCommand->spindle].css_factor) {
+		emcmotStatus->atspeed_next_feed = 1;
+	}
+
+    /* append it to the emcmotInternal->coord_tp */
+    tpSetId(&emcmotInternal->coord_tp, m->id);
+    int res_addline = tpAddLine(&emcmotInternal->coord_tp,
+				m->pos,
+				m->motion_type,
+				m->vel,
+				m->ini_maxvel,
+				m->acc,
+				m->ini_maxjerk,
+				m->vlimit_scale,
+				emcmotStatus->enables_new,
+				issue_atspeed,
+				m->turn,
+				m->tag);
+    //KLUDGE ignore zero length line
+    if (res_addline < 0) {
+	reportError(_("can't add linear move at line %d, error code %d"),
+	    m->id, res_addline);
+	emcmotStatus->commandStatus = EMCMOT_COMMAND_BAD_EXEC;
+	tpAbort(&emcmotInternal->coord_tp);
+	SET_MOTION_ERROR_FLAG(1);
+	return 1;
+    } else if (res_addline != 0) {
+	//TODO make this hand-shake more explicit
+	//KLUDGE Non fatal error, need to restore state so that the next
+	//line properly handles at_speed
+	if (issue_atspeed) {
+	    emcmotStatus->atspeed_next_feed = 1;
+	}
+    } else {
+	SET_MOTION_ERROR_FLAG(0);
+	/* set flag that indicates all joints need rehoming, if any
+	   joint is moved in joint mode, for machines with no forward
+	   kins */
+	rehomeAll = 1;
+    }
+    return 0;
+}
+
+
 /*
   emcmotCommandHandler() is called each main cycle to read the
   shared memory buffer
@@ -1071,75 +1145,17 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
 		tpSetSpindleSync(&emcmotInternal->coord_tp, emcmotCommand->spindle, emcmotCommand->spindlesync, emcmotCommand->flags, emcmotCommand->angular_offset_degrees);
 		break;
 
-	case EMCMOT_SET_LINE:
-	    /* emcmotInternal->coord_tp up a linear move */
-	    /* requires motion enabled, coordinated mode, not on limits */
+	case EMCMOT_SET_LINE: {
+	    /* the move of the command and, with [TASK]LINES_PER_COMMAND, the
+	       ones behind it; a refused one ends the command */
+	    emcmot_line_t first = emcmot_first_line(emcmotCommand);
 	    rtapi_print_msg(RTAPI_MSG_DBG, "SET_LINE");
-	    if (!GET_MOTION_COORD_FLAG() || !GET_MOTION_ENABLE_FLAG()) {
-		reportError(_("need to be enabled, in coord mode for linear move"));
-		emcmotStatus->commandStatus = EMCMOT_COMMAND_INVALID_COMMAND;
-		SET_MOTION_ERROR_FLAG(1);
-		break;
-	    } else if (!inRange(emcmotCommand->pos, emcmotCommand->id, "Linear")) {
-		reportError(_("invalid params in linear command"));
-		emcmotStatus->commandStatus = EMCMOT_COMMAND_INVALID_PARAMS;
-		tpAbort(&emcmotInternal->coord_tp);
-		SET_MOTION_ERROR_FLAG(1);
-		break;
-	    } else if (!limits_ok()) {
-		reportError(_("can't do linear move with limits exceeded"));
-		emcmotStatus->commandStatus = EMCMOT_COMMAND_INVALID_PARAMS;
-		tpAbort(&emcmotInternal->coord_tp);
-		SET_MOTION_ERROR_FLAG(1);
-		break;
-	    }
-
-		if(emcmotStatus->atspeed_next_feed && is_feed_type(emcmotCommand->motion_type) ) {
-			issue_atspeed = 1;
-			emcmotStatus->atspeed_next_feed = 0;
-		}
-		if(!is_feed_type(emcmotCommand->motion_type) &&
-				emcmotStatus->spindle_status[emcmotCommand->spindle].css_factor) {
-			emcmotStatus->atspeed_next_feed = 1;
-		}
-
-	    /* append it to the emcmotInternal->coord_tp */
-	    tpSetId(&emcmotInternal->coord_tp, emcmotCommand->id);
-	    int res_addline = tpAddLine(&emcmotInternal->coord_tp,
-					emcmotCommand->pos,
-					emcmotCommand->motion_type,
-					emcmotCommand->vel,
-					emcmotCommand->ini_maxvel,
-					emcmotCommand->acc,
-					emcmotCommand->ini_maxjerk,
-                                        emcmotCommand->vlimit_scale,
-					emcmotStatus->enables_new,
-					issue_atspeed,
-					emcmotCommand->turn,
-					emcmotCommand->tag);
-        //KLUDGE ignore zero length line
-        if (res_addline < 0) {
-            reportError(_("can't add linear move at line %d, error code %d"),
-                    emcmotCommand->id, res_addline);
-            emcmotStatus->commandStatus = EMCMOT_COMMAND_BAD_EXEC;
-            tpAbort(&emcmotInternal->coord_tp);
-            SET_MOTION_ERROR_FLAG(1);
-            break;
-        } else if (res_addline != 0) {
-            //TODO make this hand-shake more explicit
-            //KLUDGE Non fatal error, need to restore state so that the next
-            //line properly handles at_speed
-            if (issue_atspeed) {
-                emcmotStatus->atspeed_next_feed = 1;
-            }
-        } else {
-		SET_MOTION_ERROR_FLAG(0);
-		/* set flag that indicates all joints need rehoming, if any
-		   joint is moved in joint mode, for machines with no forward
-		   kins */
-		rehomeAll = 1;
+	    int refused = add_line(&first);
+	    for (n = 0; !refused && n < emcmotCommand->nmore && n < EMCMOT_MORE_LINES; n++) {
+		refused = add_line(&emcmotStruct->more[n]);
 	    }
 	    break;
+	}
 
 	case EMCMOT_SET_JOINT_LINE: {
 	    /* a move interpolated in joint space to a Cartesian endpoint: the

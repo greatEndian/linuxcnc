@@ -21,6 +21,8 @@ struct emcmot_config_t;
 struct emcmot_internal_t;
 struct emcmot_error_t;
 
+#include "motion.h"		/* emcmot_line_t */
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -65,6 +67,9 @@ extern "C" {
 /* usrmotWriteEmcmotCommand() writes the command to the emcmot process.
    Return values are as per the #defines above */
     extern int usrmotWriteEmcmotCommand(emcmot_command_t * c);
+
+/* the moves behind the first one of a SET_LINE command with nmore > 0 */
+    extern emcmot_line_t usrmotMoreLines[EMCMOT_MORE_LINES];
 
 /* usrmotInit() initializes communication with the emcmot process */
     extern int usrmotInit(const char *name);

@@ -1523,6 +1523,15 @@ int emcTrajEndOfPath(void)
     return usrmotWriteEmcmotCommand(&emcmotCommand);
 }
 
+static int moreLines;	// moves that go out behind the next straight move
+
+void emcTrajMoreLine(const EmcPose& end, int type, double vel, double ini_maxvel, double acc, double ini_maxjerk,
+                     double vlimit_scale, int indexer_jnum, int id, StateTag const &tag)
+{
+    usrmotMoreLines[moreLines++] = { end, type, indexer_jnum, id, vel, ini_maxvel, acc, ini_maxjerk,
+                                     vlimit_scale, tag.get_state_tag() };
+}
+
 int emcTrajLinearMove(const EmcPose& end, int type, double vel, double ini_maxvel, double acc, double ini_maxjerk,
                       double vlimit_scale, int indexer_jnum)
 {
@@ -1536,6 +1545,8 @@ int emcTrajLinearMove(const EmcPose& end, int type, double vel, double ini_maxve
 #endif
 
     emcmotCommand.command = EMCMOT_SET_LINE;
+    emcmotCommand.nmore = moreLines;
+    moreLines = 0;
 
     emcmotCommand.pos = end;
 

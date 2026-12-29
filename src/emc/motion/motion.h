@@ -291,7 +291,27 @@ extern "C" {
     /* SET_OFFSET: pos is where the interpreter expects the point to be
        once the offset is on, for motion to check its own answer against */
     int have_point;
+
+	int nmore;		/* SET_LINE: moves of emcmot_struct_t.more that follow this one */
     } emcmot_command_t;
+
+#define EMCMOT_MORE_LINES 7
+
+    /* one straight move of a SET_LINE command */
+    typedef struct emcmot_line_t {
+	EmcPose pos;
+	int motion_type, turn, id;
+	double vel, ini_maxvel, acc, ini_maxjerk, vlimit_scale;
+	struct state_tag_t tag;
+    } emcmot_line_t;
+
+    /* the move that stands in the command itself */
+    static inline emcmot_line_t emcmot_first_line(const emcmot_command_t *c)
+    {
+	emcmot_line_t m = { c->pos, c->motion_type, c->turn, c->id, c->vel, c->ini_maxvel,
+	    c->acc, c->ini_maxjerk, c->vlimit_scale, c->tag };
+	return m;
+    }
 
 /*! \todo FIXME - these packed bits might be replaced with chars
    memory is cheap, and being able to access them without those

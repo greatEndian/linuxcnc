@@ -59,6 +59,9 @@ class InterpList
     /// Queue a message. Returns 0, or -1 if the message was rejected.
     int append(std::unique_ptr<Msg> &&command);
 
+    /// The oldest message, left in the queue; nullptr when it is empty.
+    const Msg *peek() const { return linked_list.empty() ? nullptr : linked_list.front().command.get(); }
+
     /// Pop the oldest message, or nullptr when the queue is empty.
     std::unique_ptr<Msg> get();
 

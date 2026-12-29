@@ -53,6 +53,7 @@
 #include <stdlib.h>		// exit()
 #include <signal.h>		// signal(), SIGINT
 #include <float.h>		// DBL_MAX
+#include <cmath>		// std::isfinite()
 #include <sys/types.h>		// pid_t
 #include <unistd.h>		// fork()
 #include <sys/wait.h>		// waitpid(), WNOHANG, WIFEXITED
@@ -140,6 +141,7 @@ std::unique_ptr<NMLmsg> emcTaskCommand;
 // tp3mod (iniLoad); a failed send is one line in the log, the planner then
 // ends the move at its own deadline.
 static bool tp3_loaded = false;
+static int lines_per_command = 0;	// [TASK]LINES_PER_COMMAND, 0: by servo period
 static bool path_ended = false;	// sent, and no move issued since
 
 static void path_end(void)
@@ -1165,6 +1167,39 @@ int emcTaskQueueCommand(std::unique_ptr<NMLmsg> &&cmd)
     return 0;
 }
 
+// How many straight moves go to motion in one command. Unset: with tp3 one per
+// 125 us of servo period, at most 8; with another planner 1.
+static int line_limit(void)
+{
+    int n = lines_per_command;
+    if (n <= 0) {
+	n = tp3_loaded ? static_cast<int>(emcStatus->motion.traj.cycleTime / 125e-6 + 1e-6) : 1;
+    }
+    return n < 1 ? 1 : n > EMCMOT_MORE_LINES + 1 ? EMCMOT_MORE_LINES + 1 : n;
+}
+
+// A move with a coordinate that is no number goes out by itself: emcTrajLinearMove
+// does not send it.
+static bool is_number(EmcPose const &p)
+{
+    return std::isfinite(p.tran.x + p.tran.y + p.tran.z + p.a + p.b + p.c + p.u + p.v + p.w);
+}
+
+// The straight moves next in interp_list go out behind the one being issued,
+// each with its own line number and state tag; currentLine becomes the last one's.
+static void take_more_lines(void)
+{
+    const NMLmsg *next;
+    for (int n = line_limit(); n > 1 && (next = interp_list.peek()) && next->_type == EMC_TRAJ_LINEAR_MOVE_TYPE
+	    && is_number(static_cast<const EMC_TRAJ_LINEAR_MOVE *>(next)->end); n--) {
+	auto cmd = interp_list.get();
+	auto m = static_cast<EMC_TRAJ_LINEAR_MOVE *>(cmd.get());
+	emcStatus->task.currentLine = interp_list.get_line_number();
+	emcTrajMoreLine(m->end, m->type, m->vel, m->ini_maxvel, m->acc, m->ini_maxjerk,
+			m->vlimit_scale, m->indexer_jnum, emcStatus->task.currentLine, m->tag);
+    }
+}
+
 // issues command immediately
 static int emcTaskIssueCommand(NMLmsg * cmd)
 {
@@ -1352,11 +1387,17 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
 	path_ended = false;
 	emcTrajUpdateTag((reinterpret_cast<EMC_TRAJ_LINEAR_MOVE *>(cmd))->tag);
 	auto emcTrajLinearMoveMsg = reinterpret_cast<EMC_TRAJ_LINEAR_MOVE *>(cmd);
+	if (issuingQueuedCommand && !stepping && is_number(emcTrajLinearMoveMsg->end)) {
+	    take_more_lines();	// motion is not full, see the caller
+	}
         retval = emcTrajLinearMove(emcTrajLinearMoveMsg->end,
                                    emcTrajLinearMoveMsg->type, emcTrajLinearMoveMsg->vel,
                                    emcTrajLinearMoveMsg->ini_maxvel, emcTrajLinearMoveMsg->acc, emcTrajLinearMoveMsg->ini_maxjerk,
                                    emcTrajLinearMoveMsg->vlimit_scale,
                                    emcTrajLinearMoveMsg->indexer_jnum);
+	if (issuingQueuedCommand) {
+	    emcTrajSetMotionId(emcStatus->task.currentLine);
+	}
 	break;
     }
 
@@ -2876,6 +2917,10 @@ static int iniLoad(const char *filename)
         if (*inival > 0) {
             emc_task_interp_max_len = *inival;
         }
+    }
+
+    if (auto inival = inifile.findSInt("LINES_PER_COMMAND", "TASK")) {
+        lines_per_command = *inival;
     }
 
     if (auto inistring = inifile.findString("RS274NGC_STARTUP_CODE", "RS274NGC")) {

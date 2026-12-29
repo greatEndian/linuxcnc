@@ -19,6 +19,7 @@
     typedef struct emcmot_struct_t {
         rtapi_mutex_t command_mutex;  // Used to protect access to `command`.
         struct emcmot_command_t command;   /* struct used to pass commands/data from Task to Motion */
+        emcmot_line_t more[EMCMOT_MORE_LINES];  // the further moves of a SET_LINE command, same mutex
 
 	struct emcmot_status_t status;	/* Struct used to store RT status */
 	struct emcmot_config_t config;	/* Struct used to store RT config */
