@@ -2216,7 +2216,7 @@ static void dev_summary(FILE *f)
     }
     if (dev_rest) fprintf(f, "tp3chk: REPORT table full (%u rows): %llu further occurrences not listed\n", DEV_ROWS, dev_rest);
     if (dev_lost_n) fprintf(f, "tp3chk: REPORT slider rule not judged after a lost latch record (%llu time(s)): off until the next program\n", dev_lost_n);
-    fprintf(f, "# tp3chk: mode development reports machine-limit %llu slider %llu stop-promptness %llu rows %u lost %llu\n", dev_n[1], dev_n[2], dev_n[3], dev_nrows, dev_rest);
+    fprintf(f, "# tp3chk: mode %s reports machine-limit %llu slider %llu stop-promptness %llu rows %u lost %llu\n", dev_report_only ? "development" : "strict", dev_n[1], dev_n[2], dev_n[3], dev_nrows, dev_rest);
 }
 
 /* an outward bound of |x4_position(x, v, a, j, t) - x(t)| for the exact cubic of the binary64 words x, v, a, j at the binary64 time t >= 0: x4_position is at most 10 roundings of the terms
