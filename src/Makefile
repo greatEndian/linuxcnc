@@ -175,6 +175,12 @@ GUI_SUBDIRS := emc/usr_intf/touchy emc/usr_intf/stepconf emc/usr_intf/pncconf \
     emc/usr_intf/gmoccapy emc/usr_intf/qtplasmac emc/usr_intf/mdro
 endif
 
+# tp3 is a realtime module of uspace with two processes beside it, and it
+# needs 128 bit integers: it is built on 64 bit PCs only
+ifeq ($(BUILD_SYS),uspace)
+TP3ARCH := $(filter x86_64%,$(shell $(CC) -dumpmachine))
+endif
+
 SUBDIRS := \
     libposemath \
     \
@@ -196,6 +202,7 @@ SUBDIRS := \
     emc/motion_planning \
     emc/ini emc/rs274ngc emc/sai emc/pythonplugin \
     emc/motion-logger \
+    $(if $(TP3ARCH),emc/tp3) \
     emc/tooldata \
     emc \
     \
@@ -683,6 +690,10 @@ endif
 	$(EXE) ../bin/update_ini $(DESTDIR)$(bindir)
 	$(EXE) ../bin/linuxcnc_check_ini $(DESTDIR)$(bindir)
 	$(EXE) ../scripts/halreport $(DESTDIR)$(bindir)
+ifneq ($(TP3ARCH),)
+	# tp3.hal loads tp3log by name; tp3-report is what a tester is asked to run; tp3-machine-* prepare and check a PC
+	$(EXE) ../bin/tp3log ../scripts/tp3-report ../scripts/tp3-machine-setup ../scripts/tp3-machine-check $(DESTDIR)$(bindir)
+endif
 	$(FILE) $(filter ../lib/%.a ../lib/%.so.0 ../lib/%.so.1,$(TARGETS)) $(DESTDIR)$(libdir)
 	cp --no-dereference $(wildcard ../lib/*.so) $(DESTDIR)$(libdir)
 	-ldconfig $(DESTDIR)$(libdir)
@@ -1315,6 +1326,29 @@ tpmod-objs += emc/tp/cruckig/velocity_third_step1.o
 tpmod-objs += emc/tp/cruckig/velocity_third_step2.o
 tpmod-objs += $(MATHSTUB)
 
+ifneq ($(TP3ARCH),)
+obj-m += tp3mod.o
+endif
+tp3mod-objs := emc/tp3/tp3mod.o
+tp3mod-objs += emc/tp3/tp3_exec.o
+tp3mod-objs += emc/tp3/tp3_governor.o
+tp3mod-objs += emc/tp3/tp3_ring.o
+tp3mod-objs += emc/tp3/tp3_x1.o
+tp3mod-objs += emc/tp3/tp3_x2.o
+tp3mod-objs += emc/tp3/tp3_x3.o
+tp3mod-objs += emc/tp3/tpn_geom.o
+tp3mod-objs += emc/tp3/tp3_tap.o
+# LinuxCNC's own planner in the same module: for locking rotary axes, moves in
+# joint space and G64 R0 (tp3_two.c)
+tp3mod-objs += emc/tp3/tp3_two.o
+tp3mod-objs += emc/tp3/stk_tp.o
+tp3mod-objs += emc/tp3/stk_tcq.o
+tp3mod-objs += $(filter-out emc/tp/tpmod.o emc/tp/tp.o emc/tp/tcq.o,$(filter emc/tp/%,$(tpmod-objs)))
+tp3mod-objs += libposemath/emcpose.o
+tp3mod-objs += libposemath/_posemath.o
+tp3mod-objs += $(MATHSTUB)
+$(patsubst %,objects/rt%,$(filter emc/tp3/%,$(tp3mod-objs))): EXTRA_CFLAGS += -DTP3_RTAPI -DTP3_REFINE -DTP3_LOOKMIN -ffp-contract=off
+
 TORTOBJS = $(foreach file,$($(patsubst %.o,%,$(1))-objs), objects/rt$(file))
 ifeq ($(BUILD_SYS),uspace)
 EXTRA_CFLAGS += -fPIC -O2 $(filter -Wextra,$(CFLAGS)) $(filter -Werror,$(CFLAGS))
@@ -1406,6 +1440,7 @@ endif
 ../rtlib/hal_lib$(MODULE_EXT): $(addprefix objects/rt,$(hal_lib-objs))
 ../rtlib/motmod$(MODULE_EXT): $(addprefix objects/rt,$(motmod-objs))
 ../rtlib/tpmod$(MODULE_EXT): $(addprefix objects/rt,$(tpmod-objs))
+../rtlib/tp3mod$(MODULE_EXT): $(addprefix objects/rt,$(tp3mod-objs))
 ../rtlib/homemod$(MODULE_EXT): $(addprefix objects/rt,$(homemod-objs))
 ../rtlib/trivkins$(MODULE_EXT): $(addprefix objects/rt,$(trivkins-objs))
 ../rtlib/5axiskins$(MODULE_EXT): $(addprefix objects/rt,$(5axiskins-objs))

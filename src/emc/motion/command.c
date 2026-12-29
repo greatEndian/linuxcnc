@@ -69,6 +69,8 @@
 
 // only a planner module that holds a move back has this one
 #pragma weak tpEndOfPath
+// only a planner module that can change its way from move to move has this one
+#pragma weak tpSetPlanner
 #include "motion_struct.h"
 #include "homing.h"
 #include "axis.h"
@@ -1454,7 +1456,10 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
 				reportError(_("S-curve planner refused: no usable jerk limit - set [TRAJ]MAX_LINEAR_JERK and per-axis [AXIS_*]MAX_JERK"));
 				break;
 			}
-			if (planner_switch_motion_idle()) {
+			if (tpSetPlanner) {
+				/* the moves to come are driven this way, whatever is queued */
+				tpSetPlanner(&emcmotInternal->coord_tp, req);
+			} else if (planner_switch_motion_idle()) {
 				/* idle: instant switch, drop any stale pending request */
 				emcmotStatus->planner_type = req;
 				planner_type_switch_pending = 0;

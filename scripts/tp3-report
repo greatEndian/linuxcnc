@@ -1,0 +1,199 @@
+#!/usr/bin/env python3
+# tp3-report: packs what a report about tp3 needs into one ZIP file and prints
+# the text for the report. It works on this PC only; nothing is sent.
+#
+# usage: tp3-report [--without-program] [LOG | MACHINE.ini]
+#   LOG          a file of linuxcnc/tp3-logs, without it the newest one
+#   MACHINE.ini  when LinuxCNC does not start or no program ran
+#
+# In the file: the log of the program, what LinuxCNC and the planner said at the
+# last start, the machine file with the HAL files, tool table and parameters
+# beside it that it names, the NC program, one line on this PC. The name of the
+# home folder is replaced by ~. With --without-program neither the NC program nor
+# its name nor LinuxCNC's own messages, which could quote it, are in the file.
+#
+# License: GPL Version 2
+
+import hashlib
+import os
+import re
+import subprocess
+import sys
+import time
+import zipfile
+
+HOME = os.path.expanduser("~")
+LOGS = os.path.join(HOME, "linuxcnc", "tp3-logs")
+HERE = os.path.dirname(os.path.realpath(__file__))
+LOG = re.compile(r"^\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d_.*\.txt$")
+OURS = (".ini", ".inc", ".hal", ".tcl", ".var", ".tbl")     # the only kinds of machine files that are packed
+MOST = 1 << 20                                              # and none is ever larger
+NC = re.compile(rb"[^\s\"'=/]*\.(?:ngc|nc|tap|gcode|cnc)\b", re.I)
+
+
+def read(path):
+    try:
+        with open(path, "rb") as f:
+            return f.read()
+    except OSError:
+        return None
+
+
+def said(*command):
+    try:
+        return subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60).stdout.decode(errors="replace")
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return "%s: %s\n" % (command[0], e)
+
+
+def named(path, text):
+    """the files a machine file or a HAL file names"""
+    for line in text.decode(errors="replace").splitlines():
+        if path.endswith((".hal", ".tcl")):
+            m = re.match(r"\s*source\s+(\S+)", line)
+            words = [m.group(1)] if m else []
+        elif re.match(r"\s*#INCLUDE\s+\S", line):
+            words = [line.split(None, 1)[1].strip()]
+        elif "=" in line and not re.match(r"\s*[#;]", line):
+            value = line.split("=", 1)[1].strip()
+            words = [value] + value.split()[:1]
+        else:
+            words = []
+        yield from (w for w in words if w.lower().endswith(OURS))
+
+
+def machine(ini):
+    """the machine file and the files it names, as far as they lie beside or below it: name -> content, and what is left out"""
+    top, files, others, todo = os.path.dirname(os.path.realpath(ini)), {}, [], [(os.path.basename(ini), os.path.realpath(ini))]
+    while todo:
+        word, f = todo.pop(0)
+        if f in files:
+            continue
+        inside = f.startswith(os.path.join(top, "")) and f.lower().endswith(OURS) and os.path.isfile(f) and os.path.getsize(f) <= MOST
+        text = read(f) if inside else None
+        if text is None:
+            others.append(word)
+            continue
+        files[f] = text
+        if f.endswith((".ini", ".inc", ".hal", ".tcl")):
+            todo += [(w, os.path.realpath(os.path.join(top, os.path.expanduser(w)))) for w in named(f, text)]
+    return top, files, sorted(set(others))
+
+
+def pc():
+    cpu = re.findall(r"model name\s*: (.*)", (read("/proc/cpuinfo") or b"").decode(errors="replace"))
+    system = re.findall(r'PRETTY_NAME="?([^"\n]*)', (read("/etc/os-release") or b"").decode(errors="replace"))
+    alone = (read("/sys/devices/system/cpu/isolated") or b"").decode().strip()
+    return "%s, %d processors (isolated: %s), %s, %s" % (cpu[0] if cpu else "-", len(cpu), alone or "none", system[0] if system else "-", said("uname", "-srvm").strip())
+
+
+def main(args):
+    without = "--without-program" in args
+    args = [a for a in args if a != "--without-program"]
+    if len(args) > 1 or any(a.startswith("-") for a in args):
+        sys.exit("usage: tp3-report [--without-program] [LOG | MACHINE.ini]")
+    logs = sorted(filter(LOG.match, os.listdir(LOGS))) if os.path.isdir(LOGS) else []
+    if args:
+        what = os.path.abspath(args[0])
+    elif logs:
+        what = os.path.join(LOGS, logs[-1])
+    else:
+        sys.exit("No log in ~/linuxcnc/tp3-logs. Name the machine file instead: tp3-report your.ini")
+    text = read(what)
+    if text is None:
+        sys.exit("cannot read " + what)
+    log = {}
+    if not what.endswith(".ini"):
+        head = text.decode(errors="replace").split("\nAll messages of")[0]
+        log = {k.strip(): v for k, v in re.findall(r"^([A-Za-z][A-Za-z ]{11}) (.*)$", head, re.M)}
+        if "NC program" not in log:
+            sys.exit(what + " is no log of an NC program")
+        if not all(k in log for k in ("started", "LinuxCNC", "sliders")):       # sliders: the last line of its head
+            sys.exit("the log has only just begun (once more in a second, please), or its first lines are damaged")
+
+    pack, notes, hide = {}, [], []                          # name in the file: content; words that are replaced
+    ini = log["LinuxCNC"].partition(", machine file ")[2] if log else what
+    began = time.mktime(time.strptime(log["started"][:19], "%Y-%m-%d %H:%M:%S")) if log else None
+    if os.path.isfile(ini):
+        top, files, others = machine(ini)
+        for f, t in files.items():
+            pack["machine/" + os.path.relpath(f, top)] = t
+        if others:
+            notes.append("named in the machine file, not in here: " + ", ".join(others))
+        late = [os.path.basename(f) for f in files if began and os.path.getmtime(f) > began and not f.endswith((".var", ".tbl"))]
+        if late:
+            notes.append("changed after this run: " + ", ".join(sorted(late)))
+    else:
+        notes.append("the machine file is no longer there")
+
+    program = "none"
+    if log:
+        name, _, about = log["NC program"].rpartition(" (")
+        about = about.rstrip(")")
+        code = None if without else read(name)
+        program = "%s, %s" % (os.path.basename(name), about)
+        if without:
+            notes.append("the NC program and its name are left out, and so are LinuxCNC's own messages")
+            hide = [name, os.path.basename(name), re.sub(r"[^\w.-]+", "_", os.path.basename(name))]
+        elif code is None:
+            notes.append("the NC program is no longer there")
+        else:
+            pack["program/" + os.path.basename(name)] = code
+            if hashlib.sha256(code).hexdigest()[:16] not in about:
+                notes.append("the NC program was changed after this run")
+        pack["log/program.txt" if without else "log/" + os.path.basename(what)] = text
+    if not log or logs and what == os.path.join(LOGS, logs[-1]):        # what was said at the last start belongs to the last run only
+        pack["log/session.txt"] = read(os.path.join(LOGS, "session.txt"))
+    both = [HOME + "/linuxcnc_print.txt", HOME + "/linuxcnc_debug.txt"]          # written together when LinuxCNC ends
+    if not without and all(map(os.path.isfile, both)) and ("'%s'" % os.path.basename(ini)).encode() in read(both[0]):
+        ages = [os.path.getmtime(f) for f in both]
+        if abs(ages[0] - ages[1]) < 60 and (not began or min(ages) > began):    # of this machine and not older than the run
+            pack.update(("log/" + os.path.basename(f), read(f)) for f in both)
+    tree = os.path.dirname(HERE)
+    commit = said("git", "-C", tree, "log", "-1", "--format=%h").strip() if os.path.exists(tree + "/.git") else ""
+    version = (read(tree + "/VERSION") or b"-").decode().strip()
+    lines = ["tp3 test version, report of " + time.strftime("%Y-%m-%d"), "", "What I expected:", "", "What happened:", "", "Message on the screen, if there was one:", "", "program    " + program]
+    if log:
+        lines += ["result     " + log.get("RESULT", "the log has no end: the program still ran, or LinuxCNC did not end by itself"), "counted    " + log.get("counted", "-"),
+                  "setup      " + log.get("setup", "-"), "machine    " + log.get("machine", "-")]
+    lines += ["version    LinuxCNC %s, commit %s" % (version, commit or "-"), "PC         " + pc()] + ["note       " + n for n in notes]
+
+    def clean(data):
+        for word in hide:
+            data = data.replace(word.encode(), b"PROGRAM")
+        data = NC.sub(b"PROGRAM", data) if without else data
+        return data.replace(HOME.encode(), b"~").replace(b"/media/" + os.path.basename(HOME).encode() + b"/", b"/media/~/")
+
+    report = clean(("\n".join(lines) + "\n").encode())
+    pack["REPORT.txt"] = report
+    stem = os.path.splitext(os.path.basename(what))[0]
+    folder = "report_" + (stem if not (without and log) else stem[:19] if LOG.match(os.path.basename(what)) else "log")
+    out = os.path.join(LOGS, folder + ".zip")
+    os.makedirs(LOGS, exist_ok=True)
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+        for name in sorted(pack):
+            if pack[name] is not None:
+                pack[name] = clean(pack[name])
+                z.writestr(folder + "/" + clean(name.encode()).decode(), pack[name])
+    size = os.path.getsize(out) / 1e6
+    print("Packed, nothing is sent: %s (%.1f MB)" % (out, size))
+    for name in sorted(pack):
+        if pack[name] is not None:
+            print("  %-60s %9d bytes" % (clean(name.encode()).decode(), len(pack[name])))
+    if size > 25:
+        print("More than 25 MB: too large for GitHub. --without-program leaves the NC program out.")
+    print("""
+A report is public: everybody can read what is in this file. Look into it before
+you send it. --without-program leaves out the NC program and its name.
+
+The text for the report (REPORT.txt), please fill in the first three points:
+------------------------------------------------------------------------
+%s------------------------------------------------------------------------
+Where it goes: MANIFEST-tp3.md, "Report a problem".""" % report.decode())
+
+
+if __name__ == "__main__":
+    try:
+        main(sys.argv[1:])
+    except (OSError, ValueError) as e:      # no right to a folder, a file that vanished, a damaged log
+        sys.exit("no report was written: %s" % e)

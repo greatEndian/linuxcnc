@@ -1782,7 +1782,7 @@ void RIGID_TAP(int line_number, double x, double y, double z, double scale)
 
     if(ini_maxvel && acc)  {
         interp_list.set_line_number(line_number);
-        interp_list.append(std::move(rigidTapMsg));
+        tag_and_send(std::move(rigidTapMsg), _tag);     // the words of its line, as every other move: a Stop in the tap gives them back
     }
 
     // don't move the endpoint because after this move, we are back where we started

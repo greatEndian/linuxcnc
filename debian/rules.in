@@ -88,6 +88,15 @@ override_dh_auto_install-arch:
 	# some clean-up
 	rm -f $(DESTDIR)/usr/share/doc/@MAIN_PACKAGE_NAME@/examples/sample-configs/*/*position*.txt
 
+override_dh_install-arch:
+	dh_install -a
+	# the split planner tp3 is built on 64 bit PCs with uspace only
+	for f in tp3planner tp3chk tp3log tp3-report tp3-machine-setup tp3-machine-check; do \
+		if [ -e $(DESTDIR)/usr/bin/$$f ]; then \
+			dh_install -p@MAIN_PACKAGE_NAME@ usr/bin/$$f; \
+		fi; \
+	done
+
 override_dh_installdocs-arch:
 	# Sample configs are runtime data read by the launcher, not documentation,
 	# so they must be installed unconditionally (i.e. regardless of

@@ -106,7 +106,7 @@ void tpMotData(emcmot_status_t *
               ,emcmot_config_t *
               );
 
-// Two functions a planner module may have; motion looks whether the module
+// Three functions a planner module may have; motion looks whether the module
 // that is loaded does (tp3mod has them, tpmod does not).
 //
 // The kinematics in force, the configured joint limits and the axis jerk
@@ -121,6 +121,10 @@ void tpMotKinematics(int (*pinverse)(const EmcPose *, double *, const unsigned l
 // Task has nothing more for motion for now: a planner that holds a move back
 // for the one behind it may finish it.
 int tpEndOfPath(TP_STRUCT * const tp);
+// The way for the moves to come: 0 = trapezoidal, 1 = with limited jerk. The
+// first call comes from the INI file, the others from G64 R. Without this
+// function motion changes the way itself, when nothing is queued any more.
+int tpSetPlanner(TP_STRUCT * const tp, int type);
 //---------------------------------------------------------------------
 
 #endif				/* TP_H */
