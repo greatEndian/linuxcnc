@@ -260,6 +260,7 @@ class Program:
         self.t0, self.raw = time.time(), []
         self.reports = self.refusals = 0
         self.least = None
+        self.guests = 0
         self.kind, self.many = None, 0
         self.first = first = dict(first)        # the counts before it started: a program can be refused at once
         first["aborts"] = value("tp3mod.aborts")  # but every change of the mode counts as an operator's stop, also the one to automatic just before the start
@@ -345,6 +346,11 @@ class Program:
         if now[2] != self.seen[2]:
             self.event("pause" if now[2] else "goes on")
         self.seen = now
+        # tp3mod.state is 0 while tp3 has nothing to drive: when the axes move all the same, LinuxCNC's own planner drives them
+        guest = s.motion_type != 0 and s.current_vel > 0 and value("tp3mod.state") == 0
+        self.guests = self.guests + 1 if guest else 0
+        if self.guests == 3:            # three looks in a row, 60 ms: not only the moment between two moves
+            self.event("LinuxCNC's own planner drives here: G64 R0 to R1, a probe move, a locking axis or a move in joint space", "guest")
         self.hear(lines)
         now = {p: value("tp3mod." + p, v) for p, v in self.last.items()}
         if now["faults"] > self.last["faults"]:
