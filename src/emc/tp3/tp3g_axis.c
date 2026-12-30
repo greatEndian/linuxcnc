@@ -37,10 +37,12 @@
 #define U_STAGE 34                /* one stage-iteration of the solver */
 #define U_SAMPLE 20               /* one sample of the quick check, the four rules walked beside it included */
 #define U_SHORT 100               /* one shortest stop looked for (short_end) */
-#define U_SURE 100                /* one word judged by the filter (sure_walk) */
+#define U_SURE 120                /* one word judged by the filter (sure_walk), as much as the dearest program takes */
 #define U_WORD 450                /* and one that the exact walk is asked about, on top */
-static const long BOUND[TP3G_AXIS_WORKS][2] = { { 40000L, 150000L }, { 15000L, 56000L }, { 10000L, 38000L } };      /* what one ms brings, the full store: all of the work, and less of it for a slow PC (tp3g_axis_work) */
-static long bound_r = 40000L, bound_f = 150000L;                /* the one that counts now */
+#define WORK 36000L               /* all of the work: what one ms brings, */
+#define WORK_STORE 135000L        /* and the full store */
+static const long BOUND[TP3G_AXIS_WORKS][2] = { { WORK, WORK_STORE }, { 15000L, 56000L }, { 10000L, 38000L } };      /* all of it, and less of it for a slow PC (tp3g_axis_work) */
+static long bound_r = WORK, bound_f = WORK_STORE;               /* the one that counts now */
 #define WEND 3                    /* the writer may put three pieces more into the last four of a stop (s7_fin_fit) */
 #define WSTOP 500                 /* words of one stop: the writer takes 512 (TP3G_CAP2) */
 #define SCAP TP3G_AXIS_STOP_CAP
