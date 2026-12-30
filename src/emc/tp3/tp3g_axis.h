@@ -31,6 +31,11 @@ tp3g_axis *tp3g_axis_of(int gen);
 void tp3g_axis_begin(tp3g_axis *a, const tpn_axlim *lim, tp3g_axis_row row, void *ctx, int words);
 /* the words for a servo period: the writer takes 16 in one step, and writer and checker let at most P / 10 us + 2 end in the first ms of a stop; one is left for a border on the very edge of a ms */
 static inline int tp3g_axis_words(uint64_t period_ns) { return (int)(period_ns < 140000u ? period_ns / 10000u + 2u : 16u) - 1; }
+/* how much work one ms of motion may take, in counted units: 0 all of it; 1, 2 less, for a slow PC: rougher motion that takes a little longer. Gives the units; set: from the next ms on, for both objects */
+#define TP3G_AXIS_WORKS 3
+long tp3g_axis_work(int less, int set);
+/* the motion an object has calculated since its begin or the last call of this, ms, the units of work it has used for it, and the CPU time they took, ns */
+void tp3g_axis_spent(tp3g_axis *a, double *ms, double *units, double *ns);
 /* what it did since the last call of this */
 void tp3g_axis_counters(tp3g_axis *a, tp3g_axis_counts *c);
 

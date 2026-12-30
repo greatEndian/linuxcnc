@@ -3444,6 +3444,52 @@ static int q_drain_one(run_t *r)
     return why;
 }
 
+/* THE WORK FOLLOWS THE SPEED OF THE PC. With limits axis by axis one ms of motion may take a counted amount of work (tp3g_axis.c), so that two runs of a program give the same motion. What one unit of it takes on this
+ * PC, and what everything else takes, is measured here all the time, over the last 100 to 200 ms of motion. Allowed is the largest amount that fits into WORK_MOST of the time even when the program asks for all of it
+ * in every ms: Linux stops a realtime thread for 50 ms when it has used 95 % of a second, and the other threads on this core need some of it. So on a slow PC the motion is less smooth and takes a little longer, but
+ * it does not stand again and again because its data come late. A PC that has the time for all of it gets all of it, always. This thread only */
+#define WORK_MOST 0.90
+#define WORK_BACK 0.80                  /* more work comes back when it has fitted into this part for 2 s without a break */
+int tp3_prod_shared;                    /* see tp3_prod.h */
+static struct { double all, axis, units, ms; } work;            /* CPU time of this thread, ns; ns and units of tp3g_axis.c; motion, ms */
+static int work_ax[2];                  /* the run of this generator has limits axis by axis */
+static int work_less;                   /* the step: 0 all of the work, 1 and 2 less (tp3g_axis_work) */
+static double work_fits;                /* motion during which more work would have fitted, without a break, ms */
+static long long work_cpu;              /* the CPU time of this thread when it began with the present batch; 0: the first one from rest */
+
+static void work_batch(const run_t *r, long long cpu)
+{
+    static int said;
+    const int v = r == &gens[1].r;      /* as view_of below */
+    const double have = tp3_prod_shared ? 0.5e6 : 1e6, all = (double)(cpu - work_cpu);  /* ns of each ms for this thread: the checker needs the other half of a common core */
+    double ms, units, ns, rest, unit;
+    int less;
+    if (!work_ax[v]) return;
+    tp3g_axis_spent(tp3g_axis_of(v), &ms, &units, &ns);         /* behind a change of the feed the first batch does not come by here: it is in the second one */
+    if (!work_cpu || !(ms > 0)) return; /* the first batch from rest: what prepares the job is in it, and the time before it; or the job goes on by the rows, without this calculation */
+    work.all += all;
+    work.axis += ns;
+    work.units += units;
+    work.ms += ms;
+    if (work.ms < 20.0) return;
+    if (work.units >= 8000.0 * work.ms) {                       /* else it asks for little: nothing to decide, and little is known of what one unit takes */
+        rest = fmax(0.0, work.all - work.axis) / work.ms;
+        unit = work.axis / work.units;
+        for (less = 0; less < TP3G_AXIS_WORKS - 1; less++)
+            if (rest + unit * (double)tp3g_axis_work(less, 0) < (less < work_less ? WORK_BACK : WORK_MOST) * have) break;
+        work_fits = less < work_less ? work_fits + ms : 0;
+        if (less > work_less || work_fits > 2000) {
+            fprintf(TP3G_ERR, "tp3_prod: amount of work: step %d of %d (0: all of it); one unit takes %.1f ns, the rest %.0f us for each ms of motion%s\n", less, TP3G_AXIS_WORKS - 1, unit, rest * 1e-3,
+                    tp3_prod_shared ? ", half a core" : "");
+            if (!said) fputs("tp3: this PC is slow for this program. It is calculated with less work now: the motion is less smooth and takes a little longer.\n", TP3G_ERR);
+            said = 1;
+            tp3g_axis_work(work_less = less, 1);
+            work_fits = 0;
+        }
+    }
+    if (work.ms > 200.0) { work.all /= 2; work.axis /= 2; work.units /= 2; work.ms /= 2; }
+}
+
 /* one batch boundary (or the run end, q_end), on the driver stack */
 static int publish_queued(run_t *r)
 {
@@ -3464,6 +3510,7 @@ static int publish_queued(run_t *r)
         return why;
     }
     pace_note(&pace_batch, (r->bt_end - r->bt_start) - (r->bt_cand_end - r->bt_cand0) - r->bt_pump);
+    work_batch(r, pm.cpu_ns);
     if (q_may(r)) {
         q_push(r);
         pgap_push(r, &pm);
@@ -3585,6 +3632,7 @@ static int publish_batch(run_t *r)
     r->pump_ns = 0;
     if (!r->moving) {
         int why = publish_queued(r);
+        work_cpu = now_clk(CLOCK_THREAD_CPUTIME_ID);            /* a wait for room in the queue is not work */
         if (r->pump_last_ns) r->pump_last_ns = now_clk(CLOCK_MONOTONIC);
         return why;
     }
@@ -5004,11 +5052,14 @@ next_frame:
         return;
     }
     in.ax = NULL;
+    work_ax[view_of(r)] = 0;
     if (publish && run_axes(r) && ax_drives(r)) {        /* limits axis by axis: a stop of its own behind every step */
         in.ax = tp3g_axis_of(view_of(r));
         in.period = 1;
         in.composed = in.smooth = 0;
+        work_ax[view_of(r)] = 1;
         tp3g_axis_begin(in.ax, &ax_lim, ax_row, r, tp3g_axis_words(tp3g_p17_period_ns));
+        if (!moving) work_cpu = 0;
     }
     if (r->open) {                      /* the table of this run grows with the planner */
         in.grow = open_grow;            /* with limits axis by axis the generator has blocks of one step; how far the rows are asked for ahead stays */
@@ -5239,6 +5290,7 @@ static void drive_parent(void)
         }
         const unsigned before = g->r.published;
         g->r.abort_why = publish_queued(&g->r);
+        work_cpu = now_clk(CLOCK_THREAD_CPUTIME_ID);
         if (!g->r.abort_why && !g->r.buffered && g->r.published > before) g->r.refilled = 1;
     }
     tp3g_s7_pump = NULL; tp3g_s7_ck = NULL;

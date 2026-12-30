@@ -2,11 +2,12 @@
  * jerk is the wish; behind that step a simple stop, else a forward braking stop, else the solver's stop along the way, else a smaller step, else none. A pair goes out only when the quick check
  * here and then axj_walk (the judge, asked by tp3g_axis_ok) accept step and stop. Every stop is made of pieces of constant jerk that last a whole number of 1 ms steps, at most TP3G_AXIS_STOP_CAP of them; every landing ends
  * with one full-jerk step to rest.
- * nRT only. No heap, no file, no clock, no thread. Global state: the shared scratch SH (one call at a time, see tp3g_axis.h) and the ring of the last states with their stops. Every array has a fixed size
+ * nRT only. No heap, no file, no thread; the CPU time is read only to tell what it took (tp3g_axis_spent), nothing of the calculation uses it. Global state: the shared scratch SH (one call at a time, see tp3g_axis.h) and the ring of the last states with their stops. Every array has a fixed size
  * (reason at its declaration), every loop a largest count. Build: -std=gnu11 -ffp-contract=off (the judge needs it). */
 #include <math.h>
 #include <stdint.h>
 #include <string.h>
+#include <time.h>
 #include <immintrin.h>
 #include "tp3g_axis.h"
 #include "tp3g_path.h"
@@ -30,15 +31,15 @@
 #define MAXR (((NSMAX + 1) * RSTAGE + 3) & ~3)
 #define NRING 1024                /* states with their stored stops: a feed change is at most 75 steps behind the newest, and every new try of a dragged slider writes here too */
 /* THE BOUND: counted work, never a clock, so two runs of a program give the same motion. One unit is about 10 ns on a desktop PC of 2017.
- * The store of an object fills by BOUND_R for every ms of motion up to BOUND_F and is full at begin. When less is left than the last plan and solver's stop took, this ms goes without both (and without
+ * The store of an object fills by bound_r for every ms of motion up to bound_f and is full at begin. When less is left than the last plan and solver's stop took, this ms goes without both (and without
  * the smaller steps): the wish follows the last plan, the simple and the forward braking stop are tried. When nothing is left, find gives 0 at once and the stored stop goes on by one step. Never at rest:
  * there is no stop to go on with, the main loop would drive the whole rest of the job by the rows, and a start from rest costs little. */
 #define U_STAGE 34                /* one stage-iteration of the solver */
 #define U_SAMPLE 20               /* one sample of the quick check, the four rules walked beside it included */
 #define U_SHORT 100               /* one shortest stop looked for (short_end) */
 #define U_WORD 450                /* one word of the judge */
-#define BOUND_R 40000L
-#define BOUND_F 150000L
+static const long BOUND[TP3G_AXIS_WORKS][2] = { { 40000L, 150000L }, { 15000L, 56000L }, { 10000L, 38000L } };      /* what one ms brings, the full store: all of the work, and less of it for a slow PC (tp3g_axis_work) */
+static long bound_r = 40000L, bound_f = 150000L;                /* the one that counts now */
 #define WEND 3                    /* the writer may put three pieces more into the last four of a stop (s7_fin_fit) */
 #define WSTOP 500                 /* words of one stop: the writer takes 512 (TP3G_CAP2) */
 #define SCAP TP3G_AXIS_STOP_CAP
@@ -117,6 +118,9 @@ struct tp3g_axis {
     rowl_t rl[NROW];
     tp3g_axis_counts cnt;
     long store;                   /* the bound: work units left */
+    long fed;                     /* what was put into the store since the last tp3g_axis_spent and what was in it then: less the store, the units used */
+    double ns;                    /* the CPU time that they took */
+    long calls;                   /* of find since then: one for each ms of motion */
     long cost_plan, cost_stop;    /* what the last plan and the last solver's stop took */
 };
 
@@ -203,6 +207,33 @@ void tp3g_axis_counters(tp3g_axis *a, tp3g_axis_counts *c)
     memset(&a->cnt, 0, sizeof a->cnt);
 }
 
+long tp3g_axis_work(int less, int set)
+{
+    if (set) {
+        bound_r = BOUND[less][0];
+        bound_f = BOUND[less][1];
+    }
+    return BOUND[less][0];
+}
+
+void tp3g_axis_spent(tp3g_axis *a, double *ms, double *units, double *ns)
+{
+    *ms = (double)a->calls;
+    *units = (double)(a->fed - a->store);
+    *ns = a->ns;
+    a->fed = a->store;
+    a->ns = 0;
+    a->calls = 0;
+}
+
+static double now_ns(void)
+{
+    struct timespec t;
+
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t);             /* not the time in which Linux gives the processor to somebody else */
+    return (double)t.tv_sec * 1e9 + (double)t.tv_nsec;
+}
+
 void tp3g_axis_begin(tp3g_axis *a, const tpn_axlim *lim, tp3g_axis_row row, void *ctx, int words)
 {
     int i;
@@ -232,7 +263,9 @@ void tp3g_axis_begin(tp3g_axis *a, const tpn_axlim *lim, tp3g_axis_row row, void
     a->nds.lo = a->nds.hi = a->ndp.lo = a->ndp.hi = 0;
     a->pend = 0;
     a->now = a->asked = 0;
-    a->store = BOUND_F;
+    a->store = a->fed = bound_f;
+    a->ns = 0;
+    a->calls = 0;
     a->cost_plan = a->cost_stop = 0;
 }
 
@@ -1325,6 +1358,7 @@ void tp3g_axis_keep(const double s[3], const tp3g_pc *pc, int n)
 
 int tp3g_axis_ok(tp3g_axis *a, const double s0[3], const tp3g_pc *step, int m1, const double s1[3], const tp3g_pc *stop, int m2)
 {
+    const double t = now_ns();
     axj_mp s[8];
     int i;
 
@@ -1334,7 +1368,9 @@ int tp3g_axis_ok(tp3g_axis *a, const double s0[3], const tp3g_pc *step, int m1, 
         s[i] = (axj_mp){ step[i].j, step[i].h };
     for (i = 0; i < m2; i++)
         SH.mp[i] = (axj_mp){ stop[i].j, stop[i].h };
-    return words_ok(a, s0, s, m1, s1, SH.mp, m2);
+    i = words_ok(a, s0, s, m1, s1, SH.mp, m2);
+    a->ns += now_ns() - t;
+    return i;
 }
 
 int tp3g_axis_start(tp3g_axis *a, const double st[3], tp3g_pc *pc, int cap, int *n)
@@ -2768,7 +2804,7 @@ HOT static int find_pair(tp3g_axis *a, const st3 *x, const tp3g_pc *kept, int nk
     }
     if (!line && slower && w.uhi > w.ulo + 1 && w.k0 < a->nds.hi && x->v > a->vmin && w.vr > 0) {
         /* stage 1 of the bound; a full store always serves, so an estimate above it cannot switch the plan off for good */
-        low = a->store < (a->cost_plan + a->cost_stop < BOUND_F ? a->cost_plan + a->cost_stop : BOUND_F);
+        low = a->store < (a->cost_plan + a->cost_stop < bound_f ? a->cost_plan + a->cost_stop : bound_f);
         if (low) {
             a->cnt.bound_plan++;
             w.aim = last_wish(a, x, &w);
@@ -2873,7 +2909,7 @@ static void view_limits(tp3g_axis *a, double s)
     }
 }
 
-int tp3g_axis_find(tp3g_axis *a, long c, const double st[3], const tp3g_pc *stop, int ns, double end, int closed, double *j, tp3g_pc *pc, int cap, int *n)
+static int find_now(tp3g_axis *a, long c, const double st[3], const tp3g_pc *stop, int ns, double end, int closed, double *j, tp3g_pc *pc, int cap, int *n)
 {
     const st3 x = { st[0] * MM, st[1] * MM, st[2] * MM };
     double E, known, uu = 0;
@@ -2892,7 +2928,9 @@ int tp3g_axis_find(tp3g_axis *a, long c, const double st[3], const tp3g_pc *stop
         }
         stop = in;
     }
-    a->store = a->store + BOUND_R < BOUND_F ? a->store + BOUND_R : BOUND_F;
+    a->fed -= a->store;
+    a->store = a->store + bound_r < bound_f ? a->store + bound_r : bound_f;
+    a->fed += a->store;
     if (a->store <= 0 && ns) {                                /* stage 2 of the bound */
         a->cnt.bound_all++;
         a->cnt.none++;
@@ -2936,4 +2974,14 @@ int tp3g_axis_find(tp3g_axis *a, long c, const double st[3], const tp3g_pc *stop
         pc[i].j /= MM;
     *n = SH.ns;
     return 1;
+}
+
+int tp3g_axis_find(tp3g_axis *a, long c, const double st[3], const tp3g_pc *stop, int ns, double end, int closed, double *j, tp3g_pc *pc, int cap, int *n)
+{
+    const double t = now_ns();
+    const int found = find_now(a, c, st, stop, ns, end, closed, j, pc, cap, n);
+
+    a->ns += now_ns() - t;
+    a->calls++;
+    return found;
 }

@@ -45,7 +45,7 @@ OURS = re.compile(r"^\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d_.*\.txt$")
 MOTION = re.compile(r"(?i)[XYZABCUVW]\s*[-+.\d#\[]")
 # messages for the developers: only in the list at the end of a log
 DETAIL = re.compile(r"^(#|\s|tp3\w*\.c:\d+ |[A-Z][A-Z0-9]*_[A-Z0-9_]+|tp3\w*: ([A-Z][A-Z0-9]*_[A-Z0-9_]+|-g|-G|need gate|legacy|L_max source|messages of|the zero point|"
-                    r"starvation fallbacks|loop message|portion|nRT affinity|cycle \d|SCHED_FIFO|exit drain|the cell table|section sid|short lines:|blends between|joints of|angular tolerance|at most))")
+                    r"starvation fallbacks|loop message|portion|nRT affinity|cycle \d|SCHED_FIFO|exit drain|the cell table|section sid|short lines:|blends between|joints of|angular tolerance|at most|amount of work))")
 # figures that go into the logs as before and no longer onto LinuxCNC's own output (DETAIL above never reaches it either)
 FIGURES = re.compile(r"^tp3\w*: (job \d+: limits axis by axis|limits axis by axis|mode [A-Z]|\[TP3\]AXIS_LIMITS \d:)")
 REFUSAL = re.compile(r'^tp3chk: why rec \d+ .* at (\S+) part "(.*?)" L \S+ \(([^)]*)\) R \S+ \(([^)]*)\)')
@@ -493,7 +493,9 @@ def main():
         """what planner and checker have said since the last look: counted, and shown when it is for the user"""
         new = session.lines() if logs else []
         for l in new:
-            if not DETAIL.match(l) and not FIGURES.match(l):
+            if l.startswith("tp3: this PC is slow "):          # once in a session: into the window, too
+                tell(l)
+            elif not DETAIL.match(l) and not FIGURES.match(l):
                 say(plain(l))
             c["reports"] += l.startswith("tp3chk: REPORT")
             c["refusals"] += l.startswith("tp3chk: why rec")

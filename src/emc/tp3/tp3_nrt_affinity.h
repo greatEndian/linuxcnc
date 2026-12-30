@@ -210,6 +210,8 @@ static inline const char *tp3_nrt_rt_env(void)
     return e && !strcmp(e, "-1") ? NULL : e;
 }
 
+static int tp3_nrt_shared;              /* planner and checker have one processor for both of them */
+
 static inline int tp3_nrt_start_at(const char *root, const char *name,
                                    enum tp3_nrt_role role, int declared_n,
                                    int allow_cpu0, int *best_effort)
@@ -221,6 +223,7 @@ static inline int tp3_nrt_start_at(const char *root, const char *name,
     int cpu;
     if (!tp3_nrt_rt_env() && tp3_nrt_none_isolated(root)) {
         const int left = tp3_nrt_spread(root, name);
+        tp3_nrt_shared = left < 2;
         if (best_effort) *best_effort = left < 2;       /* one processor for Linux and for us: no realtime priority there */
         return 0;
     }
@@ -258,6 +261,7 @@ static inline int tp3_nrt_start_at(const char *root, const char *name,
     else if (p.no_free_isolated)
         fprintf(stderr, "%s: TP3 TIP: isolate a separate nRT core to reduce scheduling jitter\n", name);
     if (best_effort) *best_effort = p.best_effort;
+    tp3_nrt_shared = p.generator == p.checker;
     return 0;
 }
 

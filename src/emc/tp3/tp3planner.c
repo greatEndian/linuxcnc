@@ -5234,6 +5234,7 @@ int main(int argc, char **argv)
     if (tp3_nrt_start("tp3planner", TP3_NRT_GENERATOR,
                       startup_n && strcmp(startup_n, "24") == 0 ? 24 : 0, 0, &best_effort))
         return 1;
+    tp3_prod_shared = tp3_nrt_shared;
     if (argc == 1 && !best_effort) {    /* what is played next comes first, also on one processor: the thread that calculates the steps (21, tp3_prod.c), the checker (20, tp3chk.c), then this one, which prepares the way far ahead. With options a start script sets it */
         struct sched_param sp = { .sched_priority = 19 };
         if (sched_setscheduler(0, SCHED_FIFO, &sp) == 0) {
