@@ -18,7 +18,7 @@
 *   handed out when every line it depends on is known.
 *
 *   Idea of one curve over short lines: Luca Toniolo's tpnext-chain; the
-*   average over many points: Siemens COMPCAD / COMPSURF, TwinCAT Surface.
+*   average over many points: the surface functions of industrial controls.
 *
 * License: GPL Version 2
 * System: Linux

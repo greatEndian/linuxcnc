@@ -401,7 +401,7 @@ static int rp_leg_group(int kind, const EmcPose *st, const EmcPose *en, double t
     return g;
 }
 
-/* THE WAY OF A MOVE IS ITS LENGTH OVER ALL AXES, one degree of A B C as long as one millimetre (the measure of the controls that count turning axes into the way: FGREF of a Sinumerik, unless a program gives another radius). LinuxCNC's length
+/* THE WAY OF A MOVE IS ITS LENGTH OVER ALL AXES, one degree of A B C as long as one millimetre (the measure of the controls that count turning axes into the way, unless a program gives another radius). LinuxCNC's length
  * is X Y Z, else U V W, else A B C: with that one an axis can go thousands of degrees on next to no way, the path turns back where X does although A goes on, and the unit changes from millimetres to degrees and back at a line that turns A
  * alone. The feed goes on counting what LinuxCNC counts (tp3_rprime_caps). A thread keeps LinuxCNC's length: its pitch is along that one */
 static void whole_way(tpn_geom *g)      /* where LinuxCNC's length is that one already nothing is touched */
