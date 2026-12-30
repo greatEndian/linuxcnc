@@ -2202,8 +2202,26 @@ static int gw_room(tp3_ring *out, int nreg)
 }
 
 static int ax_on = 1;                   /* [TP3]AXIS_LIMITS: 0 = no job runs with limits axis by axis, 1 = those that gain by it, 2 = every one that can (for tests) */
-static int ax_told;                     /* the line about the kinematics is written once */
+static int ax_told;                     /* the lines about it are written once: 1 = kinematics, 2 = PLANNER_TYPE 0 */
 static unsigned char ax_rev[TP3_INTAKE_SLOTS];      /* by iseq: the move has a feed per revolution */
+
+/* may every axis change its acceleration as fast as the rows of this path ask for? The calculation axis by axis and its judge (tp3chk_ax.h) take the jerk limits of the machine file in any case. PLANNER_TYPE 0 asks for
+ * none, and the rows are made for none (tp3_axis_limits): where the file gives a lower one, a stop would have to brake harder than its axes may, and only a speed was left whose stop is over in 23 ms */
+static int can_follow(const double *lim, int ptype)
+{
+    double v[TPN_NAX], a[TPN_NAX], own[TPN_NAX];
+    tpn_axlim way;
+    int i;
+
+    if (ptype == 1)
+        return 1;
+    tp3_axis_limits(lim, lim + TPN_NAX, lim + 2 * TPN_NAX, ptype, lim[3 * TPN_NAX], &way);
+    tp3g_cert_axes(lim, 1, v, a, own);
+    for (i = 0; i < TPN_NAX; i++)
+        if (!(way.jerk[i] <= own[i] * (1.0 + 1e-9)))
+            return 0;
+    return 1;
+}
 
 static void gw_chunk(const tp3_chunk *c, tp3_ring *out, const tp3g_cert_limits *limits, int ptype)
 {
@@ -2213,10 +2231,12 @@ static void gw_chunk(const tp3_chunk *c, tp3_ring *out, const tp3g_cert_limits *
         if (ax_rev[q.iseq % TP3_INTAKE_SLOTS])
             q.sync = TC_SYNC_VELOCITY;  /* in the copy for the producer only: such a job keeps the limits of its rows */
         tp3_prod_piece(c->epoch, c->seq, c->s0, &q);
-        tp3_prod_axes(limits->cfg_id, kins_on ? 0 : ax_on, limits->lim);
-        if (kins_on && !ax_told) {
-            ax_told = 1;
-            loop_line("tp3planner: [TP3]AXIS_LIMITS is not used on a machine with kinematics: one common limit along the path\n");
+        const int off = kins_on ? 1 : can_follow(limits->lim, ptype) ? 0 : 2;
+        tp3_prod_axes(limits->cfg_id, off ? 0 : ax_on, limits->lim);
+        if (off & ~ax_told) {
+            ax_told |= off;
+            loop_line(off == 1 ? "tp3planner: [TP3]AXIS_LIMITS is not used where the limits of the joints are kept along the path: one common limit along it. A machine without kinematics gets faster when its axes have the same limits as their joints\n" :
+                    "tp3planner: PLANNER_TYPE 0: the jerk limits of the machine file do not count, and there is one common limit along the path. With 1 they count, and each axis can go up to its own limits\n");
         }
     }
     const tp3g_secwire_sec *sec;
@@ -4809,7 +4829,7 @@ static void *fallback_logger(void *arg)
             break;
         case LM_KINS:
             if (q->rs == 1.0) {
-                fprintf(stderr, "tp3planner: the joints of this machine are not simply its axes: the planner keeps the limits of the joints along the path too\n");
+                fprintf(stderr, "tp3planner: the joints of this machine are not simply its axes, or one has a lower limit than its axis: the planner keeps the limits of the joints along the path too\n");
             } else if (q->rs == 3.0) {
                 fprintf(stderr, "tp3planner: move %llu: the joints allow only %.3g of %.3g units/s on it: the path leads close past a pole of the kinematics (said once)\n", iseq, q->rv, q->s);
             } else if (q->rs == 4.0) {
