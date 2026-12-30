@@ -7,8 +7,9 @@
 *   (G53.4 to G53.7). These go to LinuxCNC's own planner, which is built
 *   in here unchanged (src/emc/tp, under other names: tp3_names.h). It
 *   also drives probe moves (G38.2 to G38.5), because it begins to brake
-*   at once after the contact, and what follows a G64 R0 in the program,
-*   up to a G64 R above 0, on a machine whose file asks for limited jerk.
+*   at once after the contact, and what the program gives it, up to the
+*   next G64 R3: with limited jerk behind a G64 R above 0, without behind a
+*   G64 R0, there only on a machine whose file asks for limited jerk.
 *
 *   Both have a queue and a state of their own. One of the two drives,
 *   and only that one gets moves. When a move comes for the other one, it
@@ -67,21 +68,26 @@ static unsigned wa, wb;                 /* later[wa .. wb - 1], a ring */
 static TP_STRUCT stk;                   /* the state of LinuxCNC's planner; motion hands over that of the split planner */
 static emcmot_status_t *status;
 static int who;                         /* the one that drives */
-static int asked = -1, start = -1;      /* the way asked for now (machine file, then G64 R), and the one of the machine file */
+static int asked = -1, start = -1;      /* the way asked for now (machine file, then G64 R): 0, 1 or SPLIT, and the one of the machine file */
 static int next_id;
 static int paused;                      /* the operator's Pause, until Resume or until nothing is queued any more */
+
+#define SPLIT 3                         /* G64 R3: the split planner, with limited jerk */
 
 #define DO(f, ...) (who ? stk_##f(&stk, ##__VA_ARGS__) : own_##f(tp, ##__VA_ARGS__))
 
 static int waits(void) { return wa != wb; }
 static int is_move(const call_t *c) { return c->what < C_SETTING; }
 
-/* the planner for an ordinary move: LinuxCNC's own where the program takes back the limited jerk of the machine file, and where the velocity slider measures the move in another way than the split planner
+/* the planner for an ordinary move: LinuxCNC's own where the program asks for it (its jerk-limited way, or none where the machine file limits the jerk), and where the velocity slider measures the move in another way than the split planner
  * (scale not 0 and not 1: only on a machine whose [AXIS_x]TYPE is not that of the letter) */
-static int by_type(double scale) { return (asked == 0 && start == 1) || (scale != 0.0 && fabs(scale - 1.0) > 1e-9) ? STK : OWN; }
+static int by_type(double scale) { return asked == 1 || (asked == 0 && start == 1) || (scale != 0.0 && fabs(scale - 1.0) > 1e-9) ? STK : OWN; }
 
-/* can the planner that drives take it now? LinuxCNC's looks at the way (planner_type) while it drives: another way for it is a change, too */
-static int fits(const call_t *c) { return c->who == who && (who == OWN || c->type < 0 || status->planner_type == c->type); }
+/* the way for planner_type, which knows only 0 and 1 */
+static int way(void) { return asked == SPLIT ? 1 : asked; }
+
+/* can the planner that drives take it now? Both look at the way (planner_type) while they drive: another way is a change, too */
+static int fits(const call_t *c) { return c->who == who && (c->type < 0 || status->planner_type == c->type); }
 
 /* one call for the planner that drives; settings for both, so that they are there at a change */
 static int give(TP_STRUCT * const tp, const call_t *c)
@@ -158,7 +164,7 @@ static void change(TP_STRUCT * const tp, int to)
     TP_STRUCT * const from = who ? &stk : tp, * const into = to ? &stk : tp;
     EmcPose at;
     if (from == into) {
-        return;                         /* LinuxCNC's own with another way */
+        return;                         /* the same one with another way */
     }
     DO(tpGetPos, &at);
     who = to;
@@ -234,7 +240,7 @@ static void go_on(TP_STRUCT * const tp)
     if (paused) {
         DO(tpPause);                    /* a planner without moves forgets it */
     }
-    if (who == OWN && waits() && c->who != OWN) {
+    if (who == OWN && waits() && !fits(c)) {
         own_tpEndOfPath(tp);            /* the last one for a while */
     }
 }
@@ -347,15 +353,18 @@ int tpRunCycle(TP_STRUCT *tp, long period)
     return rc;
 }
 
-/* the way for the moves to come: 0 = trapezoidal, 1 = with limited jerk. The first call comes from the machine file, the others from G64 R. A machine without jerk limits has only the first, and the split planner drives it as well */
+/* the way for the moves to come: LinuxCNC's own planner, 0 = trapezoidal, 1 = with limited jerk, or the split planner. The first call comes from the machine file, where 1 is the split planner; the others from G64 R. A machine without jerk limits has only the first, and the split planner drives it as well */
 int tpSetPlanner(TP_STRUCT * const tp, int type)
 {
     if (start < 0) {
         start = type;
+        if (type == 1) {
+            type = SPLIT;
+        }
     }
     asked = type;
     if (tpIsDone(tp) && tpQueueDepth(tp) == 0) {
-        status->planner_type = type;
+        status->planner_type = way();
     }
     return 0;
 }
@@ -471,7 +480,7 @@ int tpSetDout(TP_STRUCT * const tp, int index, unsigned char first, unsigned cha
 int tpAddLine(TP_STRUCT * const tp, EmcPose end, int canon_motion_type, double vel, double ini_maxvel, double acc, double ini_maxjerk, double vlimit_scale,
               unsigned char enables, char atspeed, int indexrotary, struct state_tag_t tag)
 {
-    const call_t c = { .what = C_LINE, .who = indexrotary >= 0 || canon_motion_type == EMC_MOTION_TYPE_PROBING ? STK : by_type(vlimit_scale), .id = next_id, .type = asked, .end = end, .canon = canon_motion_type, .vel = vel, .maxvel = ini_maxvel,
+    const call_t c = { .what = C_LINE, .who = indexrotary >= 0 || canon_motion_type == EMC_MOTION_TYPE_PROBING ? STK : by_type(vlimit_scale), .id = next_id, .type = way(), .end = end, .canon = canon_motion_type, .vel = vel, .maxvel = ini_maxvel,
                        .acc = acc, .jerk = ini_maxjerk, .vlim = vlimit_scale, .enables = enables, .atspeed = atspeed, .rotary = indexrotary, .tag = tag };
     return take(tp, &c);
 }
@@ -479,14 +488,14 @@ int tpAddLine(TP_STRUCT * const tp, EmcPose end, int canon_motion_type, double v
 int tpAddCircle(TP_STRUCT * const tp, EmcPose end, PmCartesian center, PmCartesian normal, int turn, int canon_motion_type, double vel, double ini_maxvel, double acc,
                 double ini_maxjerk, double vlimit_scale, unsigned char enables, char atspeed, struct state_tag_t tag)
 {
-    const call_t c = { .what = C_ARC, .who = by_type(vlimit_scale), .id = next_id, .type = asked, .end = end, .center = center, .normal = normal, .turn = turn, .canon = canon_motion_type, .vel = vel,
+    const call_t c = { .what = C_ARC, .who = by_type(vlimit_scale), .id = next_id, .type = way(), .end = end, .center = center, .normal = normal, .turn = turn, .canon = canon_motion_type, .vel = vel,
                        .maxvel = ini_maxvel, .acc = acc, .jerk = ini_maxjerk, .vlim = vlimit_scale, .enables = enables, .atspeed = atspeed, .tag = tag };
     return take(tp, &c);
 }
 
 int tpAddRigidTap(TP_STRUCT * const tp, EmcPose end, double vel, double ini_maxvel, double acc, double ini_maxjerk, unsigned char enables, double scale, struct state_tag_t tag)
 {
-    const call_t c = { .what = C_TAP, .who = by_type(1.0), .id = next_id, .type = asked, .end = end, .vel = vel, .maxvel = ini_maxvel, .acc = acc, .jerk = ini_maxjerk, .enables = enables,
+    const call_t c = { .what = C_TAP, .who = by_type(1.0), .id = next_id, .type = way(), .end = end, .vel = vel, .maxvel = ini_maxvel, .acc = acc, .jerk = ini_maxjerk, .enables = enables,
                        .scale = scale, .tag = tag };
     return take(tp, &c);
 }
@@ -494,7 +503,7 @@ int tpAddRigidTap(TP_STRUCT * const tp, EmcPose end, double vel, double ini_maxv
 int tpAddJointLine(TP_STRUCT * const tp, const double *from, const double *to, int num_joints, EmcPose world_end, int canon_motion_type, double vel, double ini_maxvel, double acc,
                    double ini_maxjerk, unsigned char enables, struct state_tag_t tag)
 {
-    call_t c = { .what = C_JOINTS, .who = STK, .id = next_id, .type = asked, .end = world_end, .canon = canon_motion_type, .joints = num_joints, .vel = vel, .maxvel = ini_maxvel,
+    call_t c = { .what = C_JOINTS, .who = STK, .id = next_id, .type = way(), .end = world_end, .canon = canon_motion_type, .joints = num_joints, .vel = vel, .maxvel = ini_maxvel,
                  .acc = acc, .jerk = ini_maxjerk, .enables = enables, .tag = tag };
     int i;
     if (num_joints < 1 || num_joints > EMCMOT_MAX_JOINTS) {

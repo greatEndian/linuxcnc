@@ -2458,6 +2458,11 @@ aggressiveness in one modal dial:
   speed that the look-ahead may use: 'R1.0' is full corner speed, lower
   values corner more gently ('R0.5' matches the initial S-curve release).
   Values outside 0.1..1.0 are clamped.
+* 'R3' - the planner tp3, jerk-limited, on a machine that has loaded it
+  (`[TRAJ]TPMOD = tp3mod`). There tp3 drives from the start, and LinuxCNC's
+  own planner from an 'R0' to 'R1.0' until an 'R3' comes; with
+  `PLANNER_TYPE = 0` 'R0' is tp3 without a jerk limit. On any other machine
+  'R3' is the same as 'R1.0'.
 
 The program only requests 'trapezoidal' or 'smooth'; which smooth planner
 implements the request is machine configuration

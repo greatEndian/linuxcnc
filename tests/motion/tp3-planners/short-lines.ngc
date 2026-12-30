@@ -1,0 +1,23 @@
+(i: twenty lines of 1 mm in a row; Q0 keeps them apart. No R: the planner is the one asked for before)
+G21 G90 G94 G64 P0.01 Q0
+G1 X1 F6000
+G1 X2
+G1 X3
+G1 X4
+G1 X5
+G1 X6
+G1 X7
+G1 X8
+G1 X9
+G1 X10
+G1 X11
+G1 X12
+G1 X13
+G1 X14
+G1 X15
+G1 X16
+G1 X17
+G1 X18
+G1 X19
+G1 X20
+M2

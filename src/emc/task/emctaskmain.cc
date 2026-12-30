@@ -1434,10 +1434,11 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
 	                            emcTrajSetTermCondMsg->angular_tolerance);
 	/* G64_R_PLANNER: a G64 R word piggybacks the planner request here so it
 	 * is applied in program order. Sentinels (<0) mean "leave unchanged".
-	 * The message carries INTENT only: 0 = trapezoidal, >=1 = "the smooth
+	 * The message carries INTENT only: 0 = trapezoidal, 1 = "the smooth
 	 * (jerk-limited) planner". Which smooth planner that is comes from
 	 * [TRAJ]SMOOTH_PLANNER, so part programs never name an implementation
-	 * and stay valid when the machine's planner changes. The motion side
+	 * and stay valid when the machine's planner changes. 3 (G64 R3) asks
+	 * for tp3; without tpmod tp3mod motion takes it as 1. The motion side
 	 * applies the switch via the defer-until-idle guard. */
 	if (retval == 0 && emcTrajSetTermCondMsg->planner_type >= 0) {
 	    if (emcTrajSetTermCondMsg->planner_type == 0) {
@@ -1447,7 +1448,7 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
 	        if (smooth < 1) {
 	            emcOperatorError(_("G64 R>0: no smooth planner available on this machine - set [TRAJ]MAX_LINEAR_JERK / [TRAJ]SMOOTH_PLANNER"));
 	        } else {
-	            emcTrajPlannerType(smooth);
+	            emcTrajPlannerType(emcTrajSetTermCondMsg->planner_type == 3 ? 3 : smooth);
 	        }
 	    }
 	}

@@ -340,6 +340,106 @@ def reverse_left_over():
     check(at(0, 5, 0), "the joint move ends at " + place())
 
 
+def by_number():
+    """i: G64 R0 and R0.1 to R1 are LinuxCNC's own planners, R3 is the split one,
+    and so is 1 at the pin of the machine file. Short lines in a row tell them
+    apart: with limited jerk LinuxCNC's planner is slower at every joint, and
+    R0.1 makes it slower still; the split planner runs over the joints"""
+    took, jerk = {}, {}
+
+    def row(what):
+        mdi("G0 X0 Y0 Z0")
+        with record() as rows:
+            start("short-lines.ngc")
+            wait(idle, "the short lines, " + what, 40)
+        check(at(20, 0, 0), "%s ends at %s" % (what, place()))
+        x = [r[0] for r in rows]
+        moves = [i for i in range(1, len(x)) if x[i] != x[i - 1]]
+        took[what] = (moves[-1] - moves[0] + 1) * T
+        jerk[what] = max(abs(x[i + 3] - 3 * x[i + 2] + 3 * x[i + 1] - x[i]) for i in range(len(x) - 3)) / T ** 3
+        print("%s: %.3f s, jerk %.0f" % (what, took[what], jerk[what]), file=sys.stderr)
+
+    for r in ("R3", "R1", "R0.1", "R0"):
+        mdi("G64 P0.01 Q0 " + r)
+        row(r)
+    mdi("G64 P0.01 Q0 R3")
+    for v in ("0", "1"):
+        hal.set_p("ini.traj_planner_type", v)
+        time.sleep(0.3)
+        row("pin " + v)
+    check(took["R1"] > 1.5 * took["R3"], "R1 is as fast as R3: %.3f and %.3f s" % (took["R1"], took["R3"]))
+    check(took["R0.1"] > 1.5 * took["R1"], "R0.1 is as fast as R1: %.3f and %.3f s" % (took["R0.1"], took["R1"]))
+    check(abs(took["pin 1"] - took["R3"]) < 0.05 * took["R3"], "1 at the pin is not R3: %.3f and %.3f s" % (took["pin 1"], took["R3"]))
+    for r in ("R3", "pin 1"):
+        check(jerk[r] < 20000, "no jerk limit with %s (%.0f)" % (r, jerk[r]))
+    for r in ("R0", "pin 0"):
+        check(jerk[r] > 50000, "%s still limits the jerk (%.0f)" % (r, jerk[r]))
+
+
+def jerk(p):
+    """the largest jerk of X and Y in the positions p, one for each servo cycle"""
+    return max(abs(p[i + 3][k] - 3 * p[i + 2][k] + 3 * p[i + 1][k] - p[i][k])
+               for i in range(len(p) - 3) for k in (0, 1)) / T ** 3
+
+
+def stands_at(p, x, y):
+    """where the axes come to a standstill at X x, Y y. Where one part of a path
+    ends and the next begins, a position may change in its last digits; the
+    shortest real step of a cycle, from rest with the lowest jerk, is 8e-7"""
+    found, moved = [], False
+    for i in range(1, len(p)):
+        if max(abs(p[i][k] - p[i - 1][k]) for k in (0, 1)) > 1e-9:
+            moved = True
+        elif moved and max(abs(p[i][0] - x), abs(p[i][1] - y)) < 1e-6:
+            found.append(i)
+            moved = False
+    return found
+
+
+def two_ways():
+    """j: a machine file with PLANNER_TYPE = 0: the split planner drives without
+    a jerk limit from the start and with G64 R0, with one after R3. A change
+    of the way is a stop, also when it comes while the axes move"""
+    mdi("G0 X20 Y0 Z0")
+    with record() as rows:
+        start("ways.ngc")
+        wait(idle, "the program to end", 40)
+    check(at(40, 0, 0), "ends at " + place())
+    p = [r[:2] for r in rows]
+    cuts = stands_at(p, 20, 0)
+    check(len(cuts) == 2, "%d stops at the changes instead of 2" % len(cuts))
+    without, limited = jerk(p[:cuts[0]]), jerk(p[cuts[0]:cuts[1]])
+    print("R0: jerk %.0f, R3: jerk %.0f" % (without, limited), file=sys.stderr)
+    check(without > 50000, "R0 limits the jerk (%.0f)" % without)
+    check(limited < 20000, "R3 does not limit the jerk (%.0f)" % limited)
+
+
+def old_machine_file():
+    """k: a machine file without PLANNER_TYPE and without jerk limits, as most of
+    them are: a curve of short lines is driven at speed, not at a crawl"""
+    mdi("G0 X20 Y0 Z0")
+    with record() as rows:
+        start("circle.ngc")
+        wait(idle, "the program to end", 20)
+    check(at(20, 0, 0), "ends at " + place())
+    p = [r[:2] for r in rows]
+    took = sum(a != b for a, b in zip(p, p[1:])) * T
+    print("the circle takes %.2f s" % took, file=sys.stderr)
+    check(took < 3.5, "126 mm take %.1f s" % took)
+
+
+def limit_at_the_joints():
+    """l: a machine file with jerk limits at the joints alone: they count"""
+    mdi("G0 X20 Y0 Z0")
+    with record() as rows:
+        start("circle.ngc")
+        wait(idle, "the program to end", 30)
+    check(at(20, 0, 0), "ends at " + place())
+    most = jerk([r[:2] for r in rows])
+    print("limit at the joints: jerk %.0f" % most, file=sys.stderr)
+    check(most < 20000, "the limit of the joints does not count (%.0f)" % most)
+
+
 def locking_axis():
     """b: the locking rotary axis B never moves while it is locked, and no
     other axis moves while it is unlocked"""
@@ -363,9 +463,15 @@ def locking_axis():
 
 if ini.find("KINS", "JOINTS") == "4":
     main([("b", locking_axis)])
+elif ini.find("TRAJ", "PLANNER_TYPE") == "0":
+    main([("j", two_ways)])
+elif not ini.find("TRAJ", "PLANNER_TYPE"):
+    main([("k", old_machine_file)])
+elif not ini.find("AXIS_X", "MAX_JERK"):
+    main([("l", limit_at_the_joints)])
 else:
     parts = [("a", changes), ("c", joint_move), ("d", at_a_change),
-             ("g", index_wait), ("h", reverse_left_over)]
+             ("g", index_wait), ("h", reverse_left_over), ("i", by_number)]
     # f is not part of the test: its Stop must hit a change of a few ms, and
     # 20 tries do not always do that. By hand: PARTS=f
     if "f" in os.environ.get("PARTS", "").split():

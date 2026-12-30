@@ -327,7 +327,8 @@ int check_ini_hal_items(int numjoints)
             warn_planner_fallback_once();
             planner_type = 0;
         }
-        if (0 != emcTrajPlannerType(planner_type)) {
+        // 1 is what PLANNER_TYPE = 1 is in the machine file: tp3 (3) where it is loaded, for motion the same as 1 elsewhere
+        if (0 != emcTrajPlannerType(planner_type == 1 ? 3 : 0)) {
             log_debug(EMC_DEBUG_CONFIG, "check_ini_hal_items:bad return value from emcTrajPlannerType\n");
         }
     }

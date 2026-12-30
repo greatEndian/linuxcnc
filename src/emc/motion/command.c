@@ -1462,13 +1462,18 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
 		 */
 		rtapi_print_msg(RTAPI_MSG_DBG, "SET_PLANNER_TYPE, type(%d)", emcmotCommand->planner_type);
 		{
-			/* Only 0 and 1 are supported; coerce anything else to 0. */
-			int req = (emcmotCommand->planner_type == 1) ? 1 : 0;
+			/* 0, 1, and 3 for tp3: without it the same as 1. Anything else is 0. */
+			int req = emcmotCommand->planner_type;
+			if (req == 3 && !tpSetPlanner) {
+				req = 1;
+			} else if (req != 1 && req != 3) {
+				req = 0;
+			}
 			/* G64_R_PLANNER guard (parity with initraj/inihal, which force
 			 * type 0 when jerk is unset): refuse an S-curve request when no
 			 * valid TRAJ-level max jerk is configured, instead of entering a
 			 * degraded per-segment-fallback state. */
-			if (req == 1 && emcmotStatus->jerk < 1.0) {
+			if (req != 0 && emcmotStatus->jerk < 1.0) {
 				reportError(_("S-curve planner refused: no usable jerk limit - set [TRAJ]MAX_LINEAR_JERK and per-axis [AXIS_*]MAX_JERK"));
 				break;
 			}

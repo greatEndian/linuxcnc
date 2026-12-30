@@ -1,0 +1,9 @@
+(k: a circle of short lines on a machine file without PLANNER_TYPE and without jerk limits)
+G21 G90 G94 G17 F6000
+G64 P0.01
+#2 = 0
+o100 repeat [60]
+  #2 = [#2 + 6]
+  G1 X[20 * COS[#2]] Y[20 * SIN[#2]]
+o100 endrepeat
+M2

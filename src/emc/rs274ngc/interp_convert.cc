@@ -2270,6 +2270,7 @@ int Interp::convert_control_mode(
        *   R<=0      -> trapezoidal, peak_scale unchanged
        *   0<R<=1.0  -> smooth (jerk-limited), scale = R (clamped 0.1..1.0)
        *   R>1.0     -> smooth, scale clamped to 1.0
+       *   R3        -> the same, and by tp3 where the machine has loaded it
        * Note: R0 -> R0.1 is a regime flip (jerk-unlimited trapezoid), not the
        * gentle end of a gradient; R0.1 is the gentlest setting. */
       int planner_type = -1;          // -1 = unchanged
@@ -2278,7 +2279,7 @@ int Interp::convert_control_mode(
           if (r_word <= 0.0) {
               planner_type = 0;       // trapezoidal / BRISK
           } else {
-              planner_type = 1;       // smooth / SOFT (resolved by task)
+              planner_type = fabs(r_word - 3.0) < 0.0001 ? 3 : 1;     // smooth / SOFT (resolved by task)
               peak_scale = (r_word > 1.0) ? 1.0 : ((r_word < 0.1) ? 0.1 : r_word);
           }
       }

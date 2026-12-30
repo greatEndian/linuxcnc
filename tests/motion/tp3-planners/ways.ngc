@@ -1,0 +1,16 @@
+(j: PLANNER_TYPE = 0. A circle of short lines with R0, again with R3, then a line with R0)
+G21 G90 G94 G17 F6000
+o<circle> sub
+  #2 = 0
+  o100 repeat [60]
+    #2 = [#2 + 6]
+    G1 X[20 * COS[#2]] Y[20 * SIN[#2]]
+  o100 endrepeat
+o<circle> endsub
+G64 P0.01 R0
+o<circle> call
+G64 P0.01 R3
+o<circle> call
+G64 P0.01 R0
+G1 X40 Y0
+M2
