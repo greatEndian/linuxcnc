@@ -1,0 +1,18 @@
+(moves from stop to stop that are as short as the first step of the planner)
+(allows: with 50000 mm/s^3 it takes 1 ms, and its way and its stop are 0.0001 mm)
+G21 G90 G17 G64 P0.01 Q0
+G0 X-150 Y0 Z0
+G1 X0 F12000
+o100 repeat [250]
+  G1 X0.0001
+  G1 X0
+o100 endrepeat
+G61.1
+G91
+o110 repeat [100]
+  G1 X0.0001
+  G1 X0.00006 Y0.00008
+o110 endrepeat
+G90 G64 P0.01 Q0
+G1 X5 Y5
+M2

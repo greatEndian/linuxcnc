@@ -16,6 +16,9 @@ void tp3g_kd_open(tp3g_kd *kd, const double *S1, int ns1, double x, double v, do
         else
             lo = mid + 1;
     }
+    /* a start at rest on the border of two rows goes on in the row behind it, as in the checker (tp3chk.c, the head of a job): only a step that arrives moves the cursor on */
+    if (v == 0.0 && a == 0.0 && lo + 1 < ns1 && x >= S1[lo] - TP3G_CUR_EPS)
+        lo++;
     kd->xd[0] = x;
     kd->xd[1] = v;
     kd->xd[2] = a;

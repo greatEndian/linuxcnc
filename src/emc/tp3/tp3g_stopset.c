@@ -162,7 +162,7 @@ int tp3g_stopset_run(tp3g_stopset *s, tp3g_ssws *ws, double x, double v, double 
     ss_dstop(s->tab, ws, x, v, a);
     ss_stamp(s, &tl, TP3G_S1S_BUILD);
     rc = ws->ds.ok ? ss_judge(s, ws, x, v, a, r, &tl) : ss_no(s, r, S1_B_NO_BUILDER, "DS:", tp3g_dstop_why(ws->ds.why));
-    if (rc || r->ok || ws->lead.h > 0.0)                            /* a lengthened stop is good or not: the landing asks again from nearer */
+    if (rc || r->ok || ws->lead.h > 0.0)                            /* a lengthened stop is good or not: the landing asks again, from nearer or with a shorter one */
         return rc;
     if (!ws->ds.ok && (ws->ds.why == TP3G_DSW_RANGE || ws->ds.why == TP3G_DSW_LATE || ws->ds.why == TP3G_DSW_FAST)) {
         tp3g_ss_ds_none++;                                          /* the usual answer to a step that goes too far */

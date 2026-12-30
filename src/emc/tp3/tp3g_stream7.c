@@ -3946,7 +3946,9 @@ long tp3g_s7_land_sum[4];                                           /* of the ru
  *     than half of it), then judged once, whole, like every stored stop (S->w->sr). It takes the place of the stored stop. When the aim has hit, nothing is calculated again on the
  *     way down. When it has not (the place where the stop ends jumps over the end word, or too many tries), the longest stop found that ends before the end is taken: this ms of it is
  *     played and the next row asks again, from nearer. Every such aim is counted (land_stall).
- * 0 = the stored stop is played for this ms and the next row asks again: it is at least as fast as the target and brakes no harder, or the target is refused for another reason */
+ * 0 = the stored stop is played for this ms and the next row asks again: it is at least as fast as the target and brakes no harder, or the target is refused for another reason
+ * At a standstill (rest) there is no stored stop to play and no next row that asks from nearer: what is refused there is asked again with a shorter move until one is good. A shorter move
+ *     from a standstill keeps every limit that a longer one keeps, so one is found */
 static int s7_land(s7 *S, const tp3g_s7rec *rec, const double h3[3], double a_law, const s7_cv *pr, const double lim[3], double *ap, int *own, int *ok)
 {
     const tp3g_s7in *in = S->in;
@@ -3955,6 +3957,7 @@ static int s7_land(s7 *S, const tp3g_s7rec *rec, const double h3[3], double a_la
     tp3g_tab on = *in->tab;
     tp3g_kd kdc;
     int it, rc, mid = 0, hit = 0;
+    const int rest = rec->nt == 0;
 
     *ok = 0;
     if (!S->cv_on) {                                                /* no curve in this run: the law alone */
@@ -3977,11 +3980,13 @@ static int s7_land(s7 *S, const tp3g_s7rec *rec, const double h3[3], double a_la
         tp3g_step_state(S->x, S->v, S->a, hi, e);
     }
     on.s1end += 10.0;                                               /* mm, far more than one ms moves the end of a stop */
-    if ((rc = s7_land_gap(S, &on, e[3], TP3G_T, &fh)) || fh >= 0.0)
+    if ((rc = s7_land_gap(S, &on, e[3], TP3G_T, &fh)) || (fh >= 0.0 && !rest))
         return rc;                                                  /* refused, and not because of the end */
+    if (fh >= 0.0)
+        lo = TP3G_T;                                                /* the same at a standstill: no aim to search, a shorter one below */
     S->r->land_aims++;
     fh -= w;
-    for (it = 0; it < TP3G_LAND_IT && !hit; it++) {
+    for (it = 0; it < TP3G_LAND_IT && !hit && lo < up; it++) {
         const double wid = up - lo;
         double g, h = mid || !(fh < 0.0) ? 0.5 * (lo + up) : lo + wid * fl / (fl - fh);            /* no stop behind up: the middle */
 
@@ -4011,9 +4016,14 @@ static int s7_land(s7 *S, const tp3g_s7rec *rec, const double h3[3], double a_la
     if (!(lo > 0.0))
         return 0;
     S->w->ss.lead.j = e[3];
-    S->w->ss.lead.h = lo, TP3G_PO(S->w->ss.lead);
-    S->kdp = s7_pend(S, &kdc, NULL, 0); S1_KROLE(S, TP3G_R_LAND);   /* a stop from the present state: nothing is pending */
-    rc = s7_run(S, S->x, S->v, S->a, ok);
+    for (;;) {
+        S->w->ss.lead.h = lo, TP3G_PO(S->w->ss.lead);
+        S->kdp = s7_pend(S, &kdc, NULL, 0); S1_KROLE(S, TP3G_R_LAND);   /* a stop from the present state: nothing is pending */
+        rc = s7_run(S, S->x, S->v, S->a, ok);
+        if (rc || *ok || !rest || !(2.0 * e[3] * lo * lo * lo > TP3G_LAND_TOL))    /* the way from rest to rest: below the tolerance it is no move any more */
+            break;
+        lo *= 0.75;
+    }
     S->w->ss.lead.h = 0.0;
     if (*ok)
         *ok = 2;

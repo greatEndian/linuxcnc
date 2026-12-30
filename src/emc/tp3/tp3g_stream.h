@@ -25,7 +25,7 @@ typedef struct {
 } tp3g_kd;
 
 #define TP3G_CUR_EPS 1e-9      /* mm: tp3chk.c CHK_EPS = tp3_x1.h TP3_X1_EPS */
-/* a chain opens at (x, v, a): xd, and ck = the lowest cell whose end + TP3G_CUR_EPS is not below x (tp3chk.c locate) */
+/* a chain opens at (x, v, a): xd, and ck = the lowest cell whose end + TP3G_CUR_EPS is not below x (tp3chk.c locate), at rest on that end the next one */
 void tp3g_kd_open(tp3g_kd *kd, const double *S1, int ns1, double x, double v, double a);
 /* M:1097-1108 kd_step: the tokens to write (count), TP3G_KD_NONE (above CAP1: not written), -1 above cap, TP3G_Q_INVALID */
 int tp3g_kd_step(tp3g_kd *kd, const double *S1, int ns1, const tp3g_pc *p, int n, tp3g_tok *out, tp3g_tok *scr, int cap);

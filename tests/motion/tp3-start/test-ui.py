@@ -3,7 +3,7 @@
 # of lib/hallib/tp3.hal: a program with corners, an arc, short lines and a stop comes
 # to its end twice, the machine stands where the program says, and neither
 # LinuxCNC nor the planner reports an error (the notes of tp3log at the start
-# are texts, no errors).
+# are texts, no errors). The same with moves that are as short as one step.
 
 import linuxcnc
 import linuxcnc_util
@@ -13,6 +13,7 @@ import sys
 import time
 
 here = os.path.dirname(os.path.abspath(__file__))
+name = "short-moves.ngc" if "short-moves" in os.environ["INI_FILE_NAME"] else "start.ngc"
 END = (5.0, 5.0, 0.0)
 
 h = hal.component("python-ui")
@@ -47,7 +48,7 @@ def wait(cond, what, timeout=30):
 c.mode(linuxcnc.MODE_AUTO)
 c.wait_complete()
 for run in (1, 2):
-    c.program_open(os.path.join(here, "start.ngc"))
+    c.program_open(os.path.join(here, name))
     c.auto(linuxcnc.AUTO_RUN, 1)
     wait(lambda: s.interp_state != linuxcnc.INTERP_IDLE, "run %d to start" % run)
     wait(lambda: s.interp_state == linuxcnc.INTERP_IDLE and s.queue == 0 and s.inpos, "run %d to end" % run)
@@ -59,4 +60,4 @@ for run in (1, 2):
     if faults != 0:
         print("run %d: tp3mod.faults %d" % (run, faults))
         sys.exit(1)
-    print("run %d: at its end, no fault" % run)
+    print("%s, run %d: at its end, no fault" % (name, run))
