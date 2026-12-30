@@ -14,7 +14,7 @@ LinuxCNC's own planners calculate the motion inside the realtime thread. tp3 spl
 
 On threads (`G33`, `G76`) and rigid taps the path and its limits are calculated and checked in advance. How far the axes are on it follows the spindle in every servo cycle, as in LinuxCNC; there are no steps and stops stored in advance.
 
-Five things tp3 does not drive: probe moves (`G38.2` to `G38.5`), a rotary axis with a locking indexer, moves in joint space (`G53.4` to `G53.7`, also `G53.1` and `G53.3`), moves of several axes of which one has another `[AXIS_x]TYPE` than its letter usually has, and what follows a `G64 R0` (on a machine with `PLANNER_TYPE = 1`). There LinuxCNC's own planner drives, inside the same module. The two change only at a standstill. In these parts it is as in LinuxCNC: no stop stored in advance, no second check.
+Five things tp3 does not drive: probe moves (`G38.2` to `G38.5`), a rotary axis with a locking indexer, moves in joint space (`G53.4` to `G53.7`, also `G53.1` and `G53.3`), moves of several axes of which one has another `[AXIS_x]TYPE` than its letter usually has, and what a program gives to LinuxCNC with `G64 R0` or `G64 R0.1` to `R1`, up to the next `G64 R3`. There LinuxCNC's own planner drives, inside the same module. The two change only at a standstill. In these parts it is as in LinuxCNC: no stop stored in advance, no second check.
 
 `tp3log` writes one log for every NC program, `tp3-report` packs a report.
 
@@ -70,17 +70,22 @@ All your own lines stay. If `TPMOD` or `PLANNER_TYPE` is already there, change i
 
 | Word | Meaning |
 |---|---|
-| `[AXIS_n]MAX_JERK`, `[JOINT_n]MAX_JERK`, `[TRAJ]MAX_LINEAR_JERK` | the jerk limits, in units per second cubed; the lowest one counts. The one of `[TRAJ]` holds along a line, and in curves for each axis: with the same value as for the axes a diagonal line starts and stops more gently than the axes could. Set it to about twice the value of the axes if only their own limits shall count |
+| `[AXIS_n]MAX_JERK`, `[JOINT_n]MAX_JERK`, `[TRAJ]MAX_LINEAR_JERK` | the jerk limits, in units per second cubed; the lowest one counts. Write it at the axes and at the joints: where a limit stands only at a joint, or is lower there than at its axis, tp3 looks at the joints along every move and uses one common limit. In our tests a milling program full of curves took twice as long then. The one of `[TRAJ]` holds along a line, and in curves for each axis: with the same value as for the axes a diagonal line starts and stops more gently than the axes could. Set it to about twice the value of the axes if only their own limits shall count |
 | `[EMCMOT]SERVO_PERIOD` | in nanoseconds: a multiple of 1000 from 100000 to 2000000, or 62500, or 333333. Any other value is refused at the start. The short ones need a realtime kernel and a fast PC |
 | `[TP3]ANGULAR_TOLERANCE` | tolerance of the turning axes in degrees when the program gives no `E`. Without any, the axes stop at every corner where a turning axis changes its speed |
 | `[TP3]DISCREPANCY_TIME` | the discrepancy time of your safety system in milliseconds: how long it waits before it acts by itself. The axes begin to stop within 26 ms after motion has got a Stop or a Pause (27 ms with a servo period between 1.5 and 2 ms): first they give up their acceleration, then their speed. That is the lowest value; it stands in the example machines. Raise it if your safety system has a higher one: the motion stays the same. A lower one is refused at the start. It does not count for threads and taps, which follow the spindle, nor for the moves that LinuxCNC's own planner drives |
 | `[TP3]POLE` | `creep` (default): a move close past a pole of the kinematics runs as slowly as the joints need it; `refuse`: it is refused with a message |
 | `[TP3]AXIS_LIMITS` | `1` (default): where curves and corners set the speed, a part of the program keeps the limits of every single axis along the real path, not one common limit. It gets faster; path tolerance and limits stay. `0`: never. It needs a processor with AVX2 and FMA (most PCs since 2013) and a machine whose joints are its axes. |
+| `[TP3]BLEND_SHAPE` | the curve of a rounding between two lines: `q7f` (default) and `h7` have no step in the jerk where they begin and end, `q5f` and `h5` none in the acceleration; `q7f` and `q5f` choose their length for each corner |
+| `[TP3]SHORT_LINES` | `1` (default): many short lines in X, Y and Z become one curve inside the tolerance. `0`: every corner is rounded on its own |
+| `[TP3]TANGENT_TOLERANCE` | how far the axes may leave the path where it has no corner but its curvature jumps (a line into an arc), in units of the machine; without the word it is the `P` of `G64` |
+| `[TP3]CYCLE_LIMIT` | only with `tp3-rt-limit.hal`: the longest realtime cycle of tp3 that you allow, in nanoseconds |
 | `[TP3]OVERRIDE_PERIOD` | a slider that is dragged (feed, rapid, velocity; also `M52`) gives the motion a new value at most this often, in milliseconds, 0 to 1000. The newest one counts, and the last one is not lost. 0 %, Pause and Stop never wait. Without the word it is half of `[DISPLAY]CYCLE_TIME`, at most 1000, and 75 if that is missing too. `0`: no such wait |
 | `[TP3]LOCK` | `1` (default): with a driver for real hardware loaded, the machine stays off as long as this PC is not ready for it, see "Prepare a PC". `0`: no such lock |
 | `[TP3]LOG`, `LOG_DIR`, `LOG_KEEP` | logs: 0 for none; their folder (`linuxcnc/tp3-logs` in your home folder); how many stay |
 | `G64 P0.01 E0.1` | a rounded corner stays within 0.01 of the programmed path, A B C within 0.1 degree. One curve through many short lines in X, Y and Z uses that on both sides of them. LinuxCNC itself joins lines and small arcs that lie within `P` (or `Q`, if given) of one straight line before that, for every planner: a point of the program can be up to twice `P` away from the path. A small `Q` keeps the points: `G64 P0.05 Q0.005` |
-| `G64 R0`, `G64 R1` | what follows is driven by LinuxCNC's own planner without a jerk limit, by tp3 again. `R0` stays until `R1` comes or LinuxCNC is started again, also for the programs behind it. |
+| `G64 R3` | what follows is driven by tp3. A machine with tp3 starts with it, so a program needs the word only behind another `R` |
+| `G64 R0`, `G64 R0.1` to `R1` | what follows is driven by LinuxCNC's own planner, as in LinuxCNC: without a jerk limit, or with one and this part of its corner speed. It stays so until `R3` comes or LinuxCNC is started again, also for the programs behind it. With `PLANNER_TYPE = 0` tp3 drives without a jerk limit from the start and after `R0`, and with one after `R3`. In the first versions of this branch `R0.1` to `R1` meant tp3: write `R3` there. |
 | `G64.1 P2 Q5` | rounding by distance: at most 2 before a corner between feed moves, 5 between rapid moves |
 | `M54 P1`, `P2`, `P0` | with cutter compensation the feed on arcs is that of the cutting edge: all arcs, inside arcs only, off |
 | `G33 D`, `G76 D` | start angle of a thread in degrees, for several starts |
@@ -96,7 +101,7 @@ there is a realtime kernel, four processor cores, two of them isolated, realtime
 says what is missing.
 For smooth motion the servo cycle, the planner and the checker need a core each; on a PC with four cores or more `tp3-machine-setup` isolates three.
 
-If a driver for real hardware is loaded all the same (EtherCAT, Mesa, parallel port and others), tp3 looks at the PC when
+If a driver for real hardware is loaded all the same (a fieldbus, a motion card, the parallel port and others), tp3 looks at the PC when
 the E-stop is released (F1). As long as it lacks one of these things, the machine stays off; if F2 was faster than this
 look, it goes off again as soon as the axes stand and no program runs. A message says what is missing. On a desktop a
 window says it too and, where a setting can help, offers the script: `bash scripts/tp3-machine-setup --offer` shows its
@@ -135,7 +140,13 @@ A report is public: everybody can read your INI file and your NC program. Look i
 New files with their SHA-256, then the files of LinuxCNC that were changed.
 
 ```
-4fb81efc5e40c5c82a620f8ba386773d1ba85fc183a11bd9d5b294579063eff7  KNOWN-ISSUES-tp3.md
+1c90afc630437b6510633fe87b33ad1b1539dae9122ea5f069b750ec06bfc8a7  .github/README.md
+f1b4342cbed42493676967c90921950f32e966608c7eabe2956075e21043bfc7  .github/tp3/axis-limits.png
+6fa9a78f03ca41cc635a920784c4fb2764f0deec8cf5ed4949f5dacbe940f002  .github/tp3/corner-time.png
+b28214638f146a031ab879e583909f85b100f7130523c36d70d299b705c1801f  .github/tp3/corner-words.png
+392f0167ff2078d570b7cedaf8006f679159781874b00320fede366e7283f439  .github/tp3/jerk.png
+9161453c343fd04deef231dd909e52dd4be627f7d0716a46815e54095870fb12  .github/tp3/stored-stop.png
+59f27d16fd59215b943b25f7d2cace001b020b0faac7f4cefff54cb430667491  KNOWN-ISSUES-tp3.md
 051df3e31d65ebc1bb9fcc4534e4ded3f9da5ff50e90f4dfe78094f94c150bbf  configs/sim/axis/axis_mm_tp3.ini
 f46af818d5dc6c6715f0936ac243fab7ae154d9e78592a1bc849fdf690e767a8  configs/sim/axis/axis_mm_tp3_servo.ini
 cd9a3c53b5118143e777c4a4008a5d7d6ccc564b0335110ae974bd8301b7ff25  configs/sim/axis/vismach/5axis/table-rotary-tilting/xyzac-trt-tp3.ini
@@ -144,6 +155,16 @@ d040fd19e1dfe59cead97e0be6cb039700ebf241796df6634e22580dcaa39d00  lib/hallib/tp3
 84153e7079d063c5e4e986e42dcd40c0795edf949801a676e397f5d1cdc5de13  lib/hallib/tp3-rt-limit.hal
 08f4c9f65de941ad4a2c503c9bba6aea7e2d9fe327a0f39fc392a429d993fbc8  lib/hallib/tp3.hal
 e68c09832b468d4f8b7dc0cc92fca76e73756441c0173ec534f34f7157c36e78  lib/hallib/tp3_servo_example.hal
+fd2e7ec4c1a6f4f90b75e4ca434a0001e7f9da8133a6bb8ec105db196189399e  nc_files/tp3/README.md
+c0d73db7a6a578e96d98d9909b56f011a64d1b46f6ecacc7411adc0b8a599109  nc_files/tp3/adaptive-milling.ngc
+b5fd9188bde7e1d1547395498bae2e5b4138288c9ea89df3664f408e57a38053  nc_files/tp3/arcs-and-lines.ngc
+a8ebf2eddc6756fe31a808029b157b808cc61de7d180d1cfcaa2c2a1e16f9d7b  nc_files/tp3/circle-of-short-lines.ngc
+866bc80638567ff795c4ff2ad3b76166ee50ac8a81c2350e5674b645880b892c  nc_files/tp3/corner-angles.ngc
+a71b45dc00838a5090a8307afd0ab82168691b7eb4e1dcc2f9e38030ed78544f  nc_files/tp3/fine-spiral.ngc
+e796205b761c564a05a829a1379f0abc5184a4a0e6320d2ae9a5b11ffeecd7e7  nc_files/tp3/helix.ngc
+158be3d174281aebdc6c3f033fa0d5e9dc795b66a25a4fa3081f85ea0331f472  nc_files/tp3/one-corner-six-words.ngc
+116cb1a60e09099aa43901846823a0c4e5a01147a6f88dd26050a38a0ef3b30c  nc_files/tp3/rosette.ngc
+638492aeeb53cf33d4644cad390d406368a03dd6a796799a84b0d249187f68d8  nc_files/tp3/slot-around-a-cylinder.ngc
 5c1c3ba793cba19069954b8422df2b2b16315f4e36123846e3f208214639dbe9  scripts/tp3-install
 3261504dbccde9ba233c22c8af47e42af45522d146e96794ee8dd53cf3b957b3  scripts/tp3-machine-check
 3a7984184da94dc244fb4e10737ea2aaeae193ca2f19eb279b5901d49859696b  scripts/tp3-machine-setup
@@ -160,7 +181,7 @@ e6a4ec125b0ba744dbf63adaabd262ecac098b589c32d2f94f3a9704144761a5  src/emc/tp3/st
 ac6902cb950b2cb878e8c6e0aaf6c40fc8294c30a3c66a632c691c0e7391b73c  src/emc/tp3/tp3_exec.c
 022659aec6c6d4075daed591d0d9645d9274caa93d69ae0d590d612649d944d1  src/emc/tp3/tp3_exec.h
 b5659e8212e4062481604e88c4d520787e7fc0a233b45c9d8c6f4a0a0d93f1ea  src/emc/tp3/tp3_frame.h
-8cb689bba13e7c007fc2de5cb40de4c60fc9a5714a423822bbdbe3eedf45475b  src/emc/tp3/tp3_governor.c
+178792018d220588e4e4299c750f3a83b875da603641ecd48408269a810b5312  src/emc/tp3/tp3_governor.c
 3234c577cb99109f97279f5e54442f507e7ea86db8ac1a1f715b676f3a0ef47e  src/emc/tp3/tp3_governor.h
 d29ab43fdaa8ef392b9a3453187d88afb1bc91efc43eed37c5916e8b6610adbd  src/emc/tp3/tp3_hrule.h
 f788dfb98e9402909479bea59331d9861425278fd784e8e19a672bbe0671120e  src/emc/tp3/tp3_ini_period.h
@@ -172,32 +193,32 @@ de2621011ede3a58b8f3b320309d83106215ceea567c29b645e872e857775358  src/emc/tp3/tp
 d22a701dbb71215e9ab98143be9fad8dbe433fc6f4d19ffe0db20336959953a3  src/emc/tp3/tp3_live_lead.h
 119fbf98f98f985655838398a69ee6a2ee27a617a706b41a83d4ef0a90b630da  src/emc/tp3/tp3_log.h
 685d3d9b2f7230ea87b22d09acb23a889781dd87bf2d8fe176ff9337bb534cb1  src/emc/tp3/tp3_names.h
-1ee3cb52f16661932d6aa3490ac347abb8464fb02d7ffe61a9cbf028d14ed62b  src/emc/tp3/tp3_nrt_affinity.h
+ae9a7750c67c5dea8f8f2eff6af775d7b484474dbc3754863b3d819196d9d2e9  src/emc/tp3/tp3_nrt_affinity.h
 9e7f9ab80561c888a2b6dda5cceed973024fb43f0ab65a85079ffb1b0e82ab2c  src/emc/tp3/tp3_ovr.h
 d02360f54bef173144c90a9c073920eb3eef01f9ab818853e70508bbeb7e1384  src/emc/tp3/tp3_period.h
 a83173d1c7336f550d8c232f09b124c57221b36ff2cb923f5f2967077d886a73  src/emc/tp3/tp3_piece.h
 5bab5eec9e4e418e641c6e20be753b7ca3f16e845ec5bcd9b48702f1e55b84d8  src/emc/tp3/tp3_port.h
-7fbac4f2c4af0193c15db8ea92ae5f80fca7c15508b4e39a4e49e3be77f25b2c  src/emc/tp3/tp3_prod.c
-37379ad637e4eca7d2a5340549664a0db04c6be07bfa20df1d9d5875a290c672  src/emc/tp3/tp3_prod.h
+3b1dab117a681b9585db1575474c50e516c301406c81093d5286506d661c0d58  src/emc/tp3/tp3_prod.c
+3641aad3db93e6143e2fdda5d24e08cf3254e488dc2a0fca171690d04a5e7a97  src/emc/tp3/tp3_prod.h
 3c0cc9449fb573e6cd3ae2aa9486daa6697594c4dbcfc340e3b8991e7a256874  src/emc/tp3/tp3_prod_axes.h
 9759384b9112606fb28a244509ea8415f7b5b867706b94e505abb2c00ba9d0f7  src/emc/tp3/tp3_ring.c
 e6a919e63f6bed2dfcd1d2b0ba924a22c1441773408c75826e43e3a5396995b1  src/emc/tp3/tp3_ring.h
 b3f3c73d67312f6a51c6027c8e545ad968729167bd0b1d6e7d0ccddbe9816c34  src/emc/tp3/tp3_rprime.h
 aa3441390850ea06bde1e870161cb612ce74c29f1b4ac79993a49a2b1a3b1ae0  src/emc/tp3/tp3_run.c
-31554ec2b81a9c1ad47b5d26116364abad1c5b010a8059b21c3ed71d4635eff6  src/emc/tp3/tp3_run.h
+f4239e16ba1214087eb398b9d23624ade49d0441f6c01934a7a1fd0f36e37780  src/emc/tp3/tp3_run.h
 51c38332089c2cf3f545513b7838f3cbf90978a9790ac537635c72e07193d471  src/emc/tp3/tp3_seg.h
 73c4a1f5c2e806498b991f81f1fb6c94b528b1d0e02a7d0f82ff4b65bb7f0f9b  src/emc/tp3/tp3_segv.h
 42debff63384e20232b3947b7c2f73137cb0b65e5900be56a2a993f2fc6c4982  src/emc/tp3/tp3_shm.h
 8d517c50890971caeb4f0b96a3bb5fb6460adb0e154c206d5cf656b9cad05808  src/emc/tp3/tp3_split.h
 8ee76766c33f59cae3b6d836355c35ecc1136a79da99392dd844049e5fad95e8  src/emc/tp3/tp3_tap.c
 d9eb83d87206cf44883b334d6be415056ccd7235528df36c9f165a70d08ced54  src/emc/tp3/tp3_tap.h
-32add1f217f15eb64e76b1f3f4bcbae345681bef29b7a4c4fb815313197861cd  src/emc/tp3/tp3_two.c
+32a31ebd4d68702303a23eb2fecdfd236ca2769509936ada3cf5cc68ed000687  src/emc/tp3/tp3_two.c
 29b5eb32eeb7b0c5add102b5bc010c2ef51374e3e5a1fe182dec3cd19901fe23  src/emc/tp3/tp3_x1.c
 166821b34b82d4b8fc34d28979386f6bb5295e68c787929d2b5fbc72b387151d  src/emc/tp3/tp3_x1.h
-e386be4ad0adc845d16a5604d77a11dfb844c4b5f36ca7d8b0be4a46964189c1  src/emc/tp3/tp3_x1_shm.h
+db49de48c37f7a1f8640784047e5d9246750b178e00a97f6250122ba79381923  src/emc/tp3/tp3_x1_shm.h
 344c74e21997f168cf61a50032d229b06a981dce6fa6bfd2b73801bbb98ec36d  src/emc/tp3/tp3_x2.c
 74a9a3f61495d6ced4b1fd0661a9d72532748d3d7f39fabb422622ada7e0f251  src/emc/tp3/tp3_x2.h
-711cce22e02bc1566bbc25f7deea4a93e8423ac7838346495cfed081ec43f2b9  src/emc/tp3/tp3_x3.c
+e9455fbdad7c347b441d59f15e18f941786aaa174ed9e33034414fa4fb3cc913  src/emc/tp3/tp3_x3.c
 9bcf5da68a3b1201fb0da223b142b109a2a83f35c4c50c85f26f3d578fd022ec  src/emc/tp3/tp3_x3.h
 07f3b7741afa1848cf352625d9a7956608d382cf78cb8963caf6b73036d4ee8a  src/emc/tp3/tp3chk.c
 20fecbeecd076214755ce2bbb321f932efbca617f0e81164def62101a1590570  src/emc/tp3/tp3chk_ax.h
@@ -209,8 +230,8 @@ a1b8651d52efa4a70463c7d061dc1aa573836f456b506530e07190de5fb8ab91  src/emc/tp3/tp
 311204d0ab1f4700eeddff051163094266d21e2efde592f7c3094590b642eaa6  src/emc/tp3/tp3g_admit.c
 996eb9d6fce7cfddaab785b3d3957a3c91d397de96b02027ec1d7f5f39ace9cf  src/emc/tp3/tp3g_arith.c
 f8cd955ef169c7bbe505283108661188394ae8f53e059b2a3a96b3f0ffaf9312  src/emc/tp3/tp3g_arith.h
-398933d7ba9b59011fb06980f7e56193c3ed9104c37be4617d8a1b62616384d5  src/emc/tp3/tp3g_axis.c
-5c24bffaff9a7db0662100b8c14ee516c64e07e0aa0e3191a371e1e135d43c5b  src/emc/tp3/tp3g_axis.h
+dc9abdd572aa771f0d917f35e90473d1d626dcd50a9bfb4cba1434e484cb4b11  src/emc/tp3/tp3g_axis.c
+23d9ea8ed5225deb5c6e8aa550a0e406cb6b53835ee3f05088552ef18de2b8d8  src/emc/tp3/tp3g_axis.h
 e8c01d6d399ab0e64d8d8bd34ec5695fa1a325b35a6e586dee03a263b11df926  src/emc/tp3/tp3g_ceil.c
 b186bca1e235a7f3782043d0bac59221de05f87eb8ab94f2ea731440b6473336  src/emc/tp3/tp3g_ceil.h
 02f82ffec899b60c858c76490db025f2bb8daced19bf9ddfffa662bc160b7418  src/emc/tp3/tp3g_cells.c
@@ -246,11 +267,11 @@ aeedfae87fbde17b3bc75a7a1331de9149eb9197f439eef72e48ac34f26e00ef  src/emc/tp3/tp
 fc583076ed14595e27f9b97d393f25583404fd99f968380cebad4bad9ae66cfa  src/emc/tp3/tp3g_secwire.h
 9c5617d3ffe8ea96e39e2366d5c8ca5a18e9eb77ce9b1469537e33a2cff67ee8  src/emc/tp3/tp3g_split.c
 46e0d4a2f1e0a82b55744814a707353c585aef0daa0549e83c54f29831c56d3a  src/emc/tp3/tp3g_split.h
-ac09fae5f753fb8bf12a9d123416c65847cf7420bb94b303194e953b49c50bd9  src/emc/tp3/tp3g_stopset.c
+49de88e8ed628e6ce58efd9cb265c84aae446f9b93d45cfaa38fa4ed4e2fd820  src/emc/tp3/tp3g_stopset.c
 b0a921b3cee5fe01e416c485b632e23ac29b3fde8e73056b2c4469e5d37c30c1  src/emc/tp3/tp3g_stopset.h
-35e1d6e18db06c0c71ebf32f33f4b6706b41b5e93a7d6de2618ffbe23bfcc2b9  src/emc/tp3/tp3g_stream.c
-78d340247e32700623b4da8a331b83a19f39110a5af2d1017a2866c862fad65b  src/emc/tp3/tp3g_stream.h
-6e3356fca485e3d64da1f24bb4509f74d03e284073356843e916981fa852823c  src/emc/tp3/tp3g_stream7.c
+b885f98beac3bb34475af888ed3a22b35851a8baa3b1db6050aaa755bd60bafe  src/emc/tp3/tp3g_stream.c
+7ce7ced44fc6ec4de143214f75072956accb49ddca430dba33dac20cedb89473  src/emc/tp3/tp3g_stream.h
+e9095d240ab41bb7fa06149a20a5f45cdc89966ba9ba4eaa5bd40bed9d8caf4d  src/emc/tp3/tp3g_stream7.c
 8b555ceb8d5d164b47e30cc2d6981baf7f62461a7c49c7dc2f86f7953d5c468f  src/emc/tp3/tp3g_stream7.h
 bdc2edb0720dde48792b52b8435073be821201210c584358939b73964066ac5d  src/emc/tp3/tp3g_tab.c
 2fb44fb9318ee3dfab0114a6628d5601f11ebe539c6b204fcf21712ba2813937  src/emc/tp3/tp3g_tab.h
@@ -258,9 +279,9 @@ bdc2edb0720dde48792b52b8435073be821201210c584358939b73964066ac5d  src/emc/tp3/tp
 77a7d4746d802d2891538449c4a1ae39a20462529728e0c83eb87bf386b58870  src/emc/tp3/tp3g_walk.h
 c35f63668ee9b5d4475fa46d3a23787fc068c21f66a708aaaff90fcf4eecc06f  src/emc/tp3/tp3g_win.c
 b5b8a1eae1f7d1f58c7e693f7befd971ecd4d943c84e8d62e1f2470450b8b190  src/emc/tp3/tp3g_win.h
-9236973e8e4493b63c65e0ad08fb6f4e0acbd627e056c0057626f354af642cec  src/emc/tp3/tp3log.py
-d0ae22429b70134b41653072f6f566cd73a788ce382d8678f1b82f88f8a2804d  src/emc/tp3/tp3mod.c
-7991ab093fc118699199eff89d57e432b4ee7f1f6c3eb91ddc26ea5814351d65  src/emc/tp3/tp3planner.c
+e222ede1d8979f099197d1b52e8d4f20ebbfcab2abc944cbb1c58ffb99b9dae9  src/emc/tp3/tp3log.py
+8672afc803c9374dd70b4aa279d5535308f62f7aea3556670519388c24396937  src/emc/tp3/tp3mod.c
+72053c5e2083f8694de4c282eefaa2801860f749b4300b97179ae5ab250439ab  src/emc/tp3/tp3planner.c
 680bcb1a4bd618d4954d2c10f4f074a6eec667a35ac9f9e2eb36f540086e7e8e  src/emc/tp3/tpn_geom.c
 9b5f957e1c24ab6d40fd7578695f22f0658af956f766a49032ece3f9a97c0aa4  src/emc/tp3/tpn_geom.h
 4345e9f0a06d04183639c2a08f15b6e097f4a729537cab7f95e6c3b267e0b73f  src/emc/tp3/x1_feed.h
@@ -277,7 +298,7 @@ b61bdb94d91e7eb2cc79db83ac823a723893705b88dbe4b3431dca9d8f2d10a0  tests/motion/g
 33a55a94fcde8ec1eba35959cb3e335c729bd8e23530b818be5c3a8b78cf1983  tests/motion/g64-e/test.sh
 9238aa2bf5b22bde9c7757c8e94dd163021805599327611172af87ef0530e370  tests/motion/tp3-guards/.gitignore
 d250045fcc6cb1863676dc7f781e0bdb86bb496fc59a00e9eac5f12987afd5c4  tests/motion/tp3-guards/expected
-9d2c3caa3e90bcb07d79c58512d2d28eef2d918f5e68134c41f774b663f5220a  tests/motion/tp3-guards/line.ngc
+13ac8124ecef8486ccad51a9b9b90338f369ca318fb333e82103a723017f9b5f  tests/motion/tp3-guards/line.ngc
 80b15aaa6476bd58d4651f496915a809e222576357e0c28caaf82a13812755c5  tests/motion/tp3-guards/sample.hal
 3ace9d6e72f5c2674bf760b9bb34ca2a7ebf2f6dbd4d58bb19dcff7d29044451  tests/motion/tp3-guards/skip
 09f9395538651a71c319d1eb4fbe93956bd07e358386cf6598f1927a24a9fbc9  tests/motion/tp3-guards/test-ui.py
@@ -293,17 +314,20 @@ e917fde570b64594c4044a2f51b6188ffdee1f762bd3265326dafbbcc3449afb  tests/motion/t
 0f54f4ffadd7444920dc369e9f566baf36b28ab50ce2a952a289c2b2a87a6ae8  tests/motion/tp3-planners/after-index.ngc
 2dcc8ed37cd34b1c066113cb190e1d651bf8dcda9c0fedade9de65c4aee4bedd  tests/motion/tp3-planners/at-change.ngc
 4d9c59733b4a573d86ced0df795e9ce60480663d7c2575ce1d710aa501568c6f  tests/motion/tp3-planners/changes.ngc
-adbd4dab6c61145da9d1b11042b2df1559cf3f956b0415f7656b14205a87460f  tests/motion/tp3-planners/expected
+8e7596fe9e5658676abe37d723e7671c7ddce24a6bac4cff07e7d1977b158547  tests/motion/tp3-planners/circle.ngc
+10b47fa4c5d0ef836506f8b7bc960d460175b49b9d2461ba17e6cb837261c238  tests/motion/tp3-planners/expected
 4318f68b7ad10a9b801e8dfca9264785d9cca77f58d5c77a17dc2df58fb69bca  tests/motion/tp3-planners/index.ngc
 a60a7fc0c71ac901f556fcbad1702bafccfc806715ba3c014cbc2f0d4ecb4ee1  tests/motion/tp3-planners/indexer.ngc
 f68c6cf68db395a5b3f3babec076b0b53eff6de47862336385080219c2da204a  tests/motion/tp3-planners/locking.hal
 16e8bbe1e40f9e1c4b4ae2e1f745661b2ee87a808cc79fcd5dd9e3ddd4ab3d63  tests/motion/tp3-planners/locking.ini
 f88109a2120f9e6c109c9f7afa7ed10952603982e95786c08a5bb6e2cae65770  tests/motion/tp3-planners/sample.hal
+57af7ab774f6fdedc381e4126ad9b869efe73e7ff43879f99a5e8b5828b9d55c  tests/motion/tp3-planners/short-lines.ngc
 8913a8cb234618cce2c337626815a6af100968c93380c545cb63ed45a1e66f5e  tests/motion/tp3-planners/short.ngc
 3ace9d6e72f5c2674bf760b9bb34ca2a7ebf2f6dbd4d58bb19dcff7d29044451  tests/motion/tp3-planners/skip
-2e0df924a82f8608f830f73309829e0ca9938cbb276b060e40311cd8393dec37  tests/motion/tp3-planners/test-ui.py
+1cd17017b62e491167c395695229cfec69f6c364f381d1fc5e85d2b585827bcd  tests/motion/tp3-planners/test-ui.py
 fbe6807e35b34ea357499d271612afe8b9f0a80ac29ca98f711d4665a4ec4164  tests/motion/tp3-planners/test.ini
-e049b5ae7ae2c008fcd8f32b107be96ee0f1816f3406e37b23188342a4ae160d  tests/motion/tp3-planners/test.sh
+aac61d09638fbb99a4d63bd194b3e6b91ad75ab51339158b642a3202e53c72f9  tests/motion/tp3-planners/test.sh
+e3bfb92701e7c62d935b6170706da857c6f557f2d678269e93efe1a006369e2a  tests/motion/tp3-planners/ways.ngc
 d954d1e4a682bb5c13be52d1fbd94441e72f65e7c028ba8ce01a9ba37aca5f9f  tests/motion/tp3-planners/words.ngc
 983680d4b109ace5e3f5043ec911ca38215a5d16246730543d5ce85a9b931a5e  tests/motion/tp3-setups/.gitignore
 91e32f83941c1080358930956d774a5bbbe954ba8bfd1907d57bed251b605fe1  tests/motion/tp3-setups/development.ini
@@ -319,9 +343,9 @@ cb626eeab1384ed21f55e2ef076f1bb9aec120fb72d251c35d6f7573d28aac24  tests/motion/t
 5909b161221f9607e15db74d4eccc218506ebbe1f3e4d89c96cd316fdd9820d6  tests/motion/tp3-start/expected
 3ace9d6e72f5c2674bf760b9bb34ca2a7ebf2f6dbd4d58bb19dcff7d29044451  tests/motion/tp3-start/skip
 9f7bd77bb00174ddb478b9ebd0356edbba143cc91223b677edca94d9d7c4da34  tests/motion/tp3-start/start.ngc
-bd6b5eab24166984dbad068caba67700c18cfca9838e226c99246a0116dabbf9  tests/motion/tp3-start/test-ui.py
+5b040c95a2b84ba75d16f17fabdb0ad4240e3632153f61af54825333c244e120  tests/motion/tp3-start/test-ui.py
 28050b0f7116db66f2f26b79af3cd7ccad3a8e210e42da66f748e1af8a503165  tests/motion/tp3-start/test.ini
-33a55a94fcde8ec1eba35959cb3e335c729bd8e23530b818be5c3a8b78cf1983  tests/motion/tp3-start/test.sh
+3312f3d0e3a3db9f4c71e233857be6b1c38f8948e9cb13b058aec53810640665  tests/motion/tp3-start/test.sh
 ```
 
 Changed files of LinuxCNC:
