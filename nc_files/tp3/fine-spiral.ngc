@@ -1,6 +1,6 @@
 (tp3 test program: fine spiral)
 (From a radius of 2 mm to 12 mm in lines of 0.1 mm, 2 mm further out with every turn.)
-(X -12 to 12 mm, Y -12 to 12 mm.)
+(X -12 to 12.1 mm, Y -12 to 12 mm.)
 G21 G90 G94 G17 G40 G49
 G64 P0.005
 G0 X2 Y0

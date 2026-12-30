@@ -15,4 +15,4 @@ These programs stand behind the graphs and the table of servo periods on the [fr
 | `one-corner-six-words.ngc` | the same square with six words | one corner, six words |
 | `corner-angles.ngc` | zigzag lines with corners of 30 to 135 degrees | what a corner costs |
 
-No program starts the spindle. The machine of the graphs is simulated: 500 mm/s, 2000 mm/s² and 10,000 mm/s³ for each axis; one corner, six words: 200 mm/s, 2000 mm/s² and 50,000 mm/s³. `[TRAJ]MAX_LINEAR_JERK` is higher than that, so that only the limits of the axes count.
+No program in this folder starts the spindle; `../3D_Chips.ngc` does. The machine of the graphs is simulated: 500 mm/s, 2000 mm/s² and 10,000 mm/s³ for each axis; one corner, six words: 200 mm/s, 2000 mm/s² and 50,000 mm/s³. `[TRAJ]MAX_LINEAR_JERK` is higher than that, so that only the limits of the axes count.
