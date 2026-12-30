@@ -2925,9 +2925,10 @@ int tpRunCycle(TP_STRUCT * tp, long period)
     update_status(tp, &d1, have_piece, s1);
     if (pins) {
         /* what a user needs; written with and without diag */
-        const int waiting = ex.st == TP3_STARVED && iseq_done < iseq_next;
+        const int left = iseq_done < iseq_next, waiting = ex.st == TP3_STARVED && left;
         TP3_PIN_SET(pins->exec_ns, (rtapi_s32)(t_exec1 - t_exec0));
-        TP3_PIN_SET(pins->state, (rtapi_s32)tp3_exec_shown_state(&ex));
+        /* no move is left: idle, though the last piece of the path is still kept. By this the log sees that LinuxCNC's own planner drives (tp3_two.c) */
+        TP3_PIN_SET(pins->state, (rtapi_s32)(left || ex.st != TP3_HOLDING ? tp3_exec_shown_state(&ex) : TP3_IDLE));
         TP3_PIN_SET(pins->waiting_planner, (rtapi_s32)waiting);
         TP3_PIN_SET(pins->late_stops, (rtapi_s32)x2s.cnt[TP3_X2_C_LATE_EVENTS]);
         TP3_PIN_SET(pins->aborts, (rtapi_s32)x3s.cnt[TP3_X3_C_TRIG_ABORT]);
