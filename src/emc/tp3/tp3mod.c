@@ -273,6 +273,8 @@ static int kins_look(int n)
     return KINS_OK;
 }
 
+static int jerk_step(double now, double was);           /* below: 0 is none, and that is higher than any */
+
 static int kins_check(void)
 {
     static const double pose[2][TPN_NAX] = { { 1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5, 8.5, 9.5 },
@@ -280,7 +282,7 @@ static int kins_check(void)
     double j[EMCMOT_MAX_JOINTS], back[TPN_NAX];
     int map[EMCMOT_MAX_JOINTS] = { 0 };
     unsigned long ifl = 0, ffl = 0;
-    int i, k, n, t, flags, r;
+    int i, k, n, t, flags, r, uses;
     EmcPose w, b;
     kins_joint = kins_axis = -1;
     kins_n = 0;
@@ -289,6 +291,7 @@ static int kins_check(void)
         || !axis_acc || !axis_jerk) {
         return KINS_NO_API;
     }
+    uses = mot_status->planner_type == 1;       /* as in cfg_compare */
     t = mot_status->switchkins_type;
     flags = t >= 0 && t < SWITCHKINS_MAX_TYPES ? mot_status->switchkins_flags[t] : -1;
     n = mot_config->numJoints - mot_config->numExtraJoints;
@@ -329,9 +332,9 @@ static int kins_check(void)
     }
     for (i = 0; i < n; i++) {
         k = map[i];
-        /* a joint jerk limit of 0 means none configured */
+        /* a jerk limit of 0 means none configured, at a joint and at an axis: with one at the joint alone the joint is the slower one, where a jerk limit counts (planner_type 1) */
         /* the effective limits TP3 plans with (section 3; taken before this check in queue_move) */
-        if (eff_v[k] > joint_vel(i) || eff_a[k] > joint_acc(i) || (joint_jerk(i) > 0.0 && eff_j[k] > joint_jerk(i))) {
+        if (eff_v[k] > joint_vel(i) || eff_a[k] > joint_acc(i) || ((uses || eff_j[k] > 0.0) && jerk_step(joint_jerk(i), eff_j[k]) < 0)) {
             kins_joint = i;
             kins_axis = k;
             return kins_look(n);        /* a joint slower than its axis */
@@ -461,7 +464,7 @@ static int cfg_compare(void)           /* 0 unchanged, 1 increase only, 2 some d
     if (kins_state == KINS_OK && joint_vel && joint_acc && joint_jerk) {
         for (i = 0; i < kins_n; i++) {
             int k = kins_map[i];
-            if (eff_v[k] > joint_vel(i) || eff_a[k] > joint_acc(i) || (uses && joint_jerk(i) > 0.0 && eff_j[k] > joint_jerk(i))) {
+            if (eff_v[k] > joint_vel(i) || eff_a[k] > joint_acc(i) || (uses && jerk_step(joint_jerk(i), eff_j[k]) < 0)) {
                 return 2;
             }
         }
