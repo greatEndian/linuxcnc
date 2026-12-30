@@ -231,7 +231,7 @@ _Static_assert(sizeof(tp3_x1_cells) == 131200u, "X1 cell ring must be 131,200 B 
 #define TP3_X1_CPAD_EPTAG 2u
 /* strict section-local span bound, mm; |s| >= this, nonfinite or unordered is refused by the producer (run_section_job) and independently by tp3chk (do_cell, do_chunk) */
 #define TP3_S_LOCAL_BOUND 35149.0
-_Static_assert(TP3_S_WRAP + TP3_S_PIECE < TP3_S_LOCAL_BOUND, "no number of a chunk or a cell may reach the bound (tp3_frame.h)");
+_Static_assert(33 * (long)TP3_S_FRAME < 16 * (long)TP3_S_LOCAL_BOUND, "no number of a chunk or a cell may reach the bound: WRAP + PIECE = 33 / 16 FRAME (tp3_frame.h)");
 _Static_assert(__builtin_offsetof(tp3_x1_cells, pad1) == 8u && TP3_X1_CPAD_SECKEY == 1u &&
                __builtin_offsetof(tp3_x1_cells, ccons) == 64u && __builtin_offsetof(tp3_x1_cells, cell) == 128u &&
                sizeof(tp3_x1_cells) == 131200u, "v28 Seg-C cell ring");

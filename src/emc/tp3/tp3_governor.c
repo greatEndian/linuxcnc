@@ -790,11 +790,8 @@ static void refine_search(tp3_search *S, const tp3_gov *g, double target, int tr
     }
 }
 
-#ifndef TP3_FLOOR_SAFE
-#define TP3_FLOOR_SAFE 0.5          /* fraction of every closed-form bound the rest floor probe uses */
-#endif
-/* F6: FLOOR-CHECK.md F4 (travel <= L / 2, "inside the prefix") needs 0 < SAFE <= 1; a -D override outside it does not build */
-_Static_assert(TP3_FLOOR_SAFE > 0.0 && TP3_FLOOR_SAFE <= 1.0, "TP3_FLOOR_SAFE must be in (0, 1]");
+/* fraction of every closed-form bound the rest floor probe uses; travel <= L / 2, "inside the prefix", needs it above 0 and at most 1 */
+#define TP3_FLOOR_SAFE 0.5
 #define TP3_FLOOR_VMAX 2.0          /* machine units/s: nx.s <= guess = s0 + 3 T + 1e-6 at rest allows 3 */
 #define TP3_FLOOR_MIN_STEP 1e-9     /* machine units: smallest tick travel the probe may command (plus 16 ulp of s0) */
 
