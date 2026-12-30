@@ -37,7 +37,8 @@
 #define U_STAGE 34                /* one stage-iteration of the solver */
 #define U_SAMPLE 20               /* one sample of the quick check, the four rules walked beside it included */
 #define U_SHORT 100               /* one shortest stop looked for (short_end) */
-#define U_WORD 450                /* one word of the judge */
+#define U_SURE 100                /* one word judged by the filter (sure_walk) */
+#define U_WORD 450                /* and one that the exact walk is asked about, on top */
 static const long BOUND[TP3G_AXIS_WORKS][2] = { { 40000L, 150000L }, { 15000L, 56000L }, { 10000L, 38000L } };      /* what one ms brings, the full store: all of the work, and less of it for a slow PC (tp3g_axis_work) */
 static long bound_r = 40000L, bound_f = 150000L;                /* the one that counts now */
 #define WEND 3                    /* the writer may put three pieces more into the last four of a stop (s7_fin_fit) */
@@ -1254,6 +1255,72 @@ static long seg_at_unit(const tp3g_axis *a, double s)
     return lo;
 }
 
+/* ---- a filter in front of the judge's walk: the same walk, the state in intervals that contain it in place of exact sums. The exact sums take more than half
+ * of the time of a walk, and only a value right at a limit needs them. 1: every limit is kept, shown by the same nodes (axj_judge); 0: not sure, and then the
+ * exact walk is asked. It never says no. jlim lies 7e-8 below the machine and the intervals are wider by about 1e-12 of a value: what is sure here is taken by
+ * the checker, whose limits are the machine's. ---- */
+static inline axj_iv minus(double x, double y) { return axj_sub(axj_pt(x), axj_pt(y)); }
+
+HOT static int sure_walk(const tpn_axlim *lim, const axj_span *path, int np, const double st[3], const axj_mp *mo, int nm, int rest)
+{
+    const double base = path[0].s0;
+    axj_iv s = minus(st[0], base), v = axj_pt(st[1]), a = axj_pt(st[2]);
+    axj_geo g;
+    axj_why why;
+    int i, k = 0, have = -1;
+
+    if (np < 1 || !axj_limits_ok(lim) || !(st[0] >= base) || !(fabs(st[0]) <= 1e9) || !(fabs(st[1]) <= 1e9) || !(fabs(st[2]) <= 1e12))
+        return 0;
+    for (i = 1; i < np; i++)
+        if (path[i].s0 != path[i - 1].s1)
+            return 0;
+    axj_why_clear(&why);
+    for (i = 0; i < nm; i++) {                                /* at most the words of a stop */
+        const double j = mo[i].j, h = mo[i].h;
+        double tc = 0;
+        axj_mot m0, m;
+        axj_iv end;
+        int n;
+        if (!(h >= 0 && h <= 1e3) || !(fabs(j) <= 1e12) || (j != 0 && !(fabs(j) * h * h * h > 1e-250)))     /* the last: the exact sums refuse it */
+            return 0;
+        if (h == 0)
+            continue;
+        while (k + 1 < np && s.lo >= minus(path[k].s1, base).hi)     /* certainly at the border or behind it */
+            k++;
+        if (i && !(s.lo >= minus(path[k].s0, base).hi))        /* a hair back over a border */
+            return 0;
+        m0.d0 = s; m0.v0 = v; m0.a0 = a; m0.j = j; m0.j6 = axj_quot(j, 6.0); m0.t0 = 0;
+        end = axj_dat(&m0, h);
+        if (!(axj_vrange(&m0, 0, h).lo >= -AXJ_REV * (1 + fabs(v.lo))))
+            return 0;
+        for (n = k;; n++) {                                   /* at most np pieces */
+            double th = h, tlo = 0;
+            int beyond;
+            while (n + 1 < np && path[n].s1 == path[n].s0)
+                n++;
+            beyond = !(end.hi <= minus(path[n].s1, base).lo);  /* may be behind this piece */
+            if (beyond && n + 1 >= np)
+                return 0;
+            if (have != n && axj_prep(&g, path[n].q, path[n].s0, path[n].s1))
+                return 0;
+            have = n;
+            m = m0;
+            m.d0 = axj_sub(s, minus(path[n].s0, base));
+            if (beyond)
+                axj_bracket(&m, minus(path[n].s1, path[n].s0), tc, h, &tlo, &th);
+            if (th >= tc && axj_judge(lim, &g, &m, tc, th, &why))
+                return 0;
+            if (!beyond)
+                break;
+            tc = tlo > 0 ? tlo : 0;
+        }
+        v = axj_vat(&m0, h);
+        a = axj_aat(&m0, h);
+        s = end;
+    }
+    return !rest || (v.lo >= -AXJ_REST_V && v.hi <= AXJ_REST_V && a.lo >= -AXJ_REST_A && a.hi <= AXJ_REST_A);
+}
+
 /* step (from s0) and stop (from s1) as words; the walk of the judge and the feed of every stretch met. All of it in machine units: us0, us1, uvp, not s0, s1, vp */
 HOT static int words_ok(tp3g_axis *a, const double s0[3], const axj_mp *step, int m1, const double s1[3], const axj_mp *stop, int m2)
 {
@@ -1265,7 +1332,7 @@ HOT static int words_ok(tp3g_axis *a, const double s0[3], const axj_mp *step, in
     axj_why why;
 
     a->cnt.judged++;
-    a->store -= (long)U_WORD * (m1 + m2);
+    a->store -= (long)U_SURE * (m1 + m2);
     a->keep = fmin(s0[0], s1[0]) * MM;
     {
         st3 y = { s1[0], s1[1], s1[2] };
@@ -1296,12 +1363,16 @@ HOT static int words_ok(tp3g_axis *a, const double s0[3], const axj_mp *step, in
         }
         np++;
     }
-    if (m1) {
+    if (m1 && !sure_walk(&a->jlim, SH.span, np, s0, step, m1, 0)) {
+        a->store -= (long)U_WORD * m1;
         if (axj_state_init(&w, s0[0], s0[1], s0[2]) || axj_walk(&a->jlim, SH.span, np, &w, step, m1, 0, &why))
             goto no;
     }
-    if (axj_state_init(&w, s1[0], s1[1], s1[2]) || axj_walk(&a->jlim, SH.span, np, &w, stop, m2, 1, &why))
-        goto no;
+    if (!sure_walk(&a->jlim, SH.span, np, s1, stop, m2, 1)) {
+        a->store -= (long)U_WORD * m2;
+        if (axj_state_init(&w, s1[0], s1[1], s1[2]) || axj_walk(&a->jlim, SH.span, np, &w, stop, m2, 1, &why))
+            goto no;
+    }
     for (k = 0; k < 2; k++) {                                 /* v <= vp of every row met, exactly */
         const axj_mp *p = k ? stop : step;
         const int n = k ? m2 : m1;
