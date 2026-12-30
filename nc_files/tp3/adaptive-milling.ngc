@@ -1,0 +1,19 @@
+(tp3 test program: adaptive milling)
+(A slot of 8 mm, cut in loops: slowly round the front half, straight and fast back behind it.)
+(In the air: no spindle, Z does not move. X 0 to 84 mm, Y -4 to 4 mm.)
+G21 G90 G94 G17 G40 G49
+G64 P0.02
+#<radius> = 4
+#<advance> = 0.8
+G0 X0 Y[0 - #<radius>]
+#<n> = 0
+o100 repeat [100]
+  #<angle> = -90
+  o110 repeat [24]
+    #<angle> = [#<angle> + 7.5]
+    G1 X[#<n> * #<advance> + #<radius> * COS[#<angle>]] Y[#<radius> * SIN[#<angle>]] F6000
+  o110 endrepeat
+  #<n> = [#<n> + 1]
+  G1 X[#<n> * #<advance>] Y[0 - #<radius>] F12000
+o100 endrepeat
+M2

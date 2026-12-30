@@ -1,0 +1,17 @@
+(tp3 test program: engraving)
+(Three rosettes with eight waves around a radius of 20 mm, in lines of 0.2 to 0.5 mm.)
+(X -26 to 26 mm, Y -26 to 26 mm.)
+G21 G90 G94 G17 G40 G49
+G64 P0.01
+#<wave> = 6
+o100 repeat [3]
+  G0 X[20 + #<wave>] Y0
+  #<angle> = 0
+  o110 repeat [720]
+    #<angle> = [#<angle> + 0.5]
+    #<radius> = [20 + #<wave> * COS[8 * #<angle>]]
+    G1 X[#<radius> * COS[#<angle>]] Y[#<radius> * SIN[#<angle>]] F6000
+  o110 endrepeat
+  #<wave> = [#<wave> - 2]
+o100 endrepeat
+M2

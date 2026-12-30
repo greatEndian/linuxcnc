@@ -1,0 +1,15 @@
+(tp3 test program: arcs and lines)
+(A pocket in zigzag: lines of 60 mm, joined by half circles of 2 mm radius.)
+(X -2 to 62 mm, Y 0 to 80 mm.)
+G21 G90 G94 G17 G40 G49
+G64 P0.02
+G0 X0 Y0
+#<y> = 0
+o100 repeat [10]
+  G1 X60 F6000
+  G3 X60 Y[#<y> + 4] I0 J2
+  G1 X0
+  G2 X0 Y[#<y> + 8] I0 J2
+  #<y> = [#<y> + 8]
+o100 endrepeat
+M2

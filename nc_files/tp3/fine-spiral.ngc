@@ -1,0 +1,14 @@
+(tp3 test program: fine spiral)
+(From a radius of 2 mm to 12 mm in lines of 0.1 mm, 2 mm further out with every turn.)
+(X -12 to 12 mm, Y -12 to 12 mm.)
+G21 G90 G94 G17 G40 G49
+G64 P0.005
+G0 X2 Y0
+#<angle> = 0
+#<radius> = 2
+o100 while [#<radius> LT 12]
+  #<angle> = [#<angle> + 5.7296 / #<radius>]
+  #<radius> = [2 + #<angle> / 180]
+  G1 X[#<radius> * COS[#<angle>]] Y[#<radius> * SIN[#<angle>]] F3000
+o100 endwhile
+M2

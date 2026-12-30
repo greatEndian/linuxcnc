@@ -1,0 +1,12 @@
+(tp3 test program: a circle of short lines)
+(Five times round a radius of 20 mm in lines of 2 degrees, 0.7 mm each.)
+(X -20 to 20 mm, Y -20 to 20 mm.)
+G21 G90 G94 G17 G40 G49
+G64 P0.01
+G0 X20 Y0
+#<angle> = 0
+o100 repeat [900]
+  #<angle> = [#<angle> + 2]
+  G1 X[20 * COS[#<angle>]] Y[20 * SIN[#<angle>]] F6000
+o100 endrepeat
+M2

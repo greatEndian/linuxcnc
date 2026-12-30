@@ -1,0 +1,9 @@
+(tp3 test program: helix)
+(Ten turns down and ten turns up again on a radius of 20 mm.)
+(X -20 to 20 mm, Y -20 to 20 mm, Z -20 to 0 mm.)
+G21 G90 G94 G17 G40 G49
+G64 P0.01
+G0 X20 Y0 Z0
+G2 X20 Y0 Z-20 I-20 J0 P10 F6000
+G3 X20 Y0 Z0 I-20 J0 P10
+M2

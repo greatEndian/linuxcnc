@@ -1,0 +1,25 @@
+(tp3 test program: one corner, six words)
+(The same square of 40 mm with G61, three tolerances, a distance and a plain G64.)
+(X 0 to 40 mm, Y 0 to 40 mm.)
+G21 G90 G94 G17 G40 G49
+o<square> sub
+  G4 P0.3
+  G1 X40 F3000
+  G1 Y40
+  G1 X0
+  G1 Y0
+o<square> endsub
+G0 X0 Y0
+G61
+o<square> call
+G64 P0.02
+o<square> call
+G64 P0.1
+o<square> call
+G64 P0.5
+o<square> call
+G64.1 P2
+o<square> call
+G64
+o<square> call
+M2

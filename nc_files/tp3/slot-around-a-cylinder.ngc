@@ -1,0 +1,24 @@
+(tp3 test program: a turning axis)
+(The loops of adaptive-milling.ngc, bent around a cylinder of 50 mm diameter: A takes the place of Y.)
+(G93: every line has its own time, so that the tool keeps 6000 and 12000 mm/min on the surface.)
+(In the air: no spindle. X 0 to 84 mm, A -9.2 to 9.2 degrees.)
+G21 G90 G17 G40 G49
+G64 P0.02 E0.05
+#<radius> = 4
+#<advance> = 0.8
+#<degrees> = 2.29183        (for each mm around the cylinder)
+G94
+G0 X0 A[0 - #<radius> * #<degrees>]
+G93
+#<n> = 0
+o100 repeat [100]
+  #<angle> = -90
+  o110 repeat [24]
+    #<angle> = [#<angle> + 7.5]
+    G1 X[#<n> * #<advance> + #<radius> * COS[#<angle>]] A[#<radius> * SIN[#<angle>] * #<degrees>] F11459
+  o110 endrepeat
+  #<n> = [#<n> + 1]
+  G1 X[#<n> * #<advance>] A[0 - #<radius> * #<degrees>] F1492.5
+o100 endrepeat
+G94
+M2
