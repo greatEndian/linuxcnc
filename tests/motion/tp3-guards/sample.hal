@@ -1,0 +1,5 @@
+# the X command of every servo cycle, while the test asks for it
+loadrt sampler depth=8000 cfg=f
+setp sampler.0.enable 0
+addf sampler.0 servo-thread
+net x-cmd joint.0.pos-cmd => sampler.0.pin.0
