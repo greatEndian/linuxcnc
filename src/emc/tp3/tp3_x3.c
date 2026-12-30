@@ -1110,7 +1110,9 @@ static void drive_step9(tp3_x3 *q)
             if (!hold && gates == 0u && start_due(p) && !start_check(q)) gates |= TP3_X3_G_STOP;
             q->dg_mask = gates;                                 /* A: the final gate mask of this tick, after the START check, before the supervisor (constant stores) */
             q->dg_n = p->n;
-            if (v->nlook > 0 && (gates & TP3_X3_G_DATA) != 0u && !(gates & TP3_X3_G_GOV) && !q->wait_raised) {   /* A1 (r3 ): a tick with G_GOV set is never counted */
+            if (q->lv[TP3_X3_L_HOLD] || q->lv[TP3_X3_L_PAUSE]) {  /* feed 0, feed hold, Pause: nobody may start, so nothing is late; the wait for data begins when the hold is over */
+                q->wait_ep = 0u;
+            } else if (v->nlook > 0 && (gates & TP3_X3_G_DATA) != 0u && !(gates & TP3_X3_G_GOV) && !q->wait_raised) {   /* A1 (r3 ): a tick with G_GOV set is never counted */
                 q->wait_ep++;
                 cadd(q, TP3_X3_C_START_DATA_WAIT_TICKS, 1u);
                 if ((uint64_t)q->wait_ep > 10ull * (uint64_t)p->wait_ticks) {
