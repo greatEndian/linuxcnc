@@ -76,9 +76,11 @@ All your own lines stay. If `TPMOD` or `PLANNER_TYPE` is already there, change i
 | `[TP3]DISCREPANCY_TIME` | the discrepancy time of your safety system in milliseconds: how long it waits before it acts by itself. The axes begin to stop within 26 ms after motion has got a Stop or a Pause (27 ms with a servo period between 1.5 and 2 ms): first they give up their acceleration, then their speed. That is the lowest value; it stands in the example machines. Raise it if your safety system has a higher one: the motion stays the same. A lower one is refused at the start. It does not count for threads and taps, which follow the spindle, nor for the moves that LinuxCNC's own planner drives |
 | `[TP3]POLE` | `creep` (default): a move close past a pole of the kinematics runs as slowly as the joints need it; `refuse`: it is refused with a message |
 | `[TP3]AXIS_LIMITS` | `1` (default): where curves and corners set the speed, a part of the program keeps the limits of every single axis along the real path, not one common limit. It gets faster; path tolerance and limits stay. `0`: never. It needs a processor with AVX2 and FMA (most PCs since 2013) and a machine whose joints are its axes. |
+| `[TP3]OVERRIDE_PERIOD` | a slider that is dragged (feed, rapid, velocity; also `M52`) gives the motion a new value at most this often, in milliseconds, 0 to 1000. The newest one counts, and the last one is not lost. 0 %, Pause and Stop never wait. Without the word it is half of `[DISPLAY]CYCLE_TIME`, at most 1000, and 75 if that is missing too. `0`: no such wait |
+| `[TP3]LOCK` | `1` (default): with a driver for real hardware loaded, the machine stays off as long as this PC is not ready for it, see "Prepare a PC". `0`: no such lock |
 | `[TP3]LOG`, `LOG_DIR`, `LOG_KEEP` | logs: 0 for none; their folder (`linuxcnc/tp3-logs` in your home folder); how many stay |
 | `G64 P0.01 E0.1` | a rounded corner stays within 0.01 of the programmed path, A B C within 0.1 degree. One curve through many short lines in X, Y and Z uses that on both sides of them. LinuxCNC itself joins lines and small arcs that lie within `P` (or `Q`, if given) of one straight line before that, for every planner: a point of the program can be up to twice `P` away from the path. A small `Q` keeps the points: `G64 P0.05 Q0.005` |
-| `G64 R0`, `G64 R1` | what follows is driven by LinuxCNC's own planner without a jerk limit, by tp3 again |
+| `G64 R0`, `G64 R1` | what follows is driven by LinuxCNC's own planner without a jerk limit, by tp3 again. `R0` stays until `R1` comes or LinuxCNC is started again, also for the programs behind it. |
 | `G64.1 P2 Q5` | rounding by distance: at most 2 before a corner between feed moves, 5 between rapid moves |
 | `M54 P1`, `P2`, `P0` | with cutter compensation the feed on arcs is that of the cutting edge: all arcs, inside arcs only, off |
 | `G33 D`, `G76 D` | start angle of a thread in degrees, for several starts |
@@ -90,8 +92,18 @@ Read `DIR/plan.txt`; `sudo bash scripts/tp3-machine-setup --apply DIR` carries i
 Did you prepare your PC with this script before 30 December 2026? Then run `--undo` first and plan and apply once more.
 Restart, then `bash scripts/tp3-machine-check` says what is still missing. With the HAL file `lib/hallib/tp3-machine.hal`, a
 `HALFILE` after `tp3.hal`, the machine can be switched on only while planner and checker run, broken rules stop the program,
-there is a realtime kernel, two isolated cores, realtime priority and locked memory; the window says what is missing.
+there is a realtime kernel, four processor cores, two of them isolated, realtime priority and locked memory; the window
+says what is missing.
 For smooth motion the servo cycle, the planner and the checker need a core each; on a PC with four cores or more `tp3-machine-setup` isolates three.
+
+If a driver for real hardware is loaded all the same (EtherCAT, Mesa, parallel port and others), tp3 looks at the PC when
+the E-stop is released (F1). As long as it lacks one of these things, the machine stays off; if F2 was faster than this
+look, it goes off again as soon as the axes stand and no program runs. A message says what is missing. On a desktop a
+window says it too and, where a setting can help, offers the script: `bash scripts/tp3-machine-setup --offer` shows its
+plan first and changes something only after you have typed `yes`. A machine that is on stays on when planner or checker
+ends: the drives hold the position, no program runs any more, and the window says so. A simulation, without such a driver
+and without `tp3-machine.hal`, is not touched. If your HAL files use `motion.enable` themselves, put the pin
+`tp3.machine-ok` into that chain.
 If the helper `tp3log` is ended by force (`kill -9`, or because the memory ran out), the signal keeps its last value and
 no log is written any more. A running program goes on; if the planner ends too, the axes stop by themselves after about a
 second. End the program and start LinuxCNC again.
@@ -123,7 +135,7 @@ A report is public: everybody can read your INI file and your NC program. Look i
 New files with their SHA-256, then the files of LinuxCNC that were changed.
 
 ```
-9444be963bf8d5119a57cc87292adf02f515b873c6c7ad95b86d836b92de5f24  KNOWN-ISSUES-tp3.md
+4fb81efc5e40c5c82a620f8ba386773d1ba85fc183a11bd9d5b294579063eff7  KNOWN-ISSUES-tp3.md
 051df3e31d65ebc1bb9fcc4534e4ded3f9da5ff50e90f4dfe78094f94c150bbf  configs/sim/axis/axis_mm_tp3.ini
 f46af818d5dc6c6715f0936ac243fab7ae154d9e78592a1bc849fdf690e767a8  configs/sim/axis/axis_mm_tp3_servo.ini
 cd9a3c53b5118143e777c4a4008a5d7d6ccc564b0335110ae974bd8301b7ff25  configs/sim/axis/vismach/5axis/table-rotary-tilting/xyzac-trt-tp3.ini
@@ -134,7 +146,7 @@ d040fd19e1dfe59cead97e0be6cb039700ebf241796df6634e22580dcaa39d00  lib/hallib/tp3
 e68c09832b468d4f8b7dc0cc92fca76e73756441c0173ec534f34f7157c36e78  lib/hallib/tp3_servo_example.hal
 5c1c3ba793cba19069954b8422df2b2b16315f4e36123846e3f208214639dbe9  scripts/tp3-install
 3261504dbccde9ba233c22c8af47e42af45522d146e96794ee8dd53cf3b957b3  scripts/tp3-machine-check
-3afa47f49c167f006874911ca282f6348b35c1a44b860eb90334d690d0ba3441  scripts/tp3-machine-setup
+3a7984184da94dc244fb4e10737ea2aaeae193ca2f19eb279b5901d49859696b  scripts/tp3-machine-setup
 fe935f6a712dfca5078abab44a712b32f9b01bd766d73ca1a9c0689ae3f926e1  scripts/tp3-report
 8e2d30a59299f3c378831b2926db3d7df65500335d23c65d45fbf855a152daaf  src/emc/tp3/Submakefile
 ffbf7421efcf2cff7395009a0bd459bbeb4f3f1b94a74ece0c0e035b3217715d  src/emc/tp3/axjudge.h
@@ -165,8 +177,8 @@ d22a701dbb71215e9ab98143be9fad8dbe433fc6f4d19ffe0db20336959953a3  src/emc/tp3/tp
 d02360f54bef173144c90a9c073920eb3eef01f9ab818853e70508bbeb7e1384  src/emc/tp3/tp3_period.h
 a83173d1c7336f550d8c232f09b124c57221b36ff2cb923f5f2967077d886a73  src/emc/tp3/tp3_piece.h
 5bab5eec9e4e418e641c6e20be753b7ca3f16e845ec5bcd9b48702f1e55b84d8  src/emc/tp3/tp3_port.h
-854ee782d8efbcac12cd815a91b1fc0427cad554730bd0084734ef2e6da03996  src/emc/tp3/tp3_prod.c
-679e126f329d1549aea065684ecd85decd4781459980e6292e1cffad0202b0c7  src/emc/tp3/tp3_prod.h
+7fbac4f2c4af0193c15db8ea92ae5f80fca7c15508b4e39a4e49e3be77f25b2c  src/emc/tp3/tp3_prod.c
+37379ad637e4eca7d2a5340549664a0db04c6be07bfa20df1d9d5875a290c672  src/emc/tp3/tp3_prod.h
 3c0cc9449fb573e6cd3ae2aa9486daa6697594c4dbcfc340e3b8991e7a256874  src/emc/tp3/tp3_prod_axes.h
 9759384b9112606fb28a244509ea8415f7b5b867706b94e505abb2c00ba9d0f7  src/emc/tp3/tp3_ring.c
 e6a919e63f6bed2dfcd1d2b0ba924a22c1441773408c75826e43e3a5396995b1  src/emc/tp3/tp3_ring.h
@@ -187,7 +199,7 @@ e386be4ad0adc845d16a5604d77a11dfb844c4b5f36ca7d8b0be4a46964189c1  src/emc/tp3/tp
 74a9a3f61495d6ced4b1fd0661a9d72532748d3d7f39fabb422622ada7e0f251  src/emc/tp3/tp3_x2.h
 711cce22e02bc1566bbc25f7deea4a93e8423ac7838346495cfed081ec43f2b9  src/emc/tp3/tp3_x3.c
 9bcf5da68a3b1201fb0da223b142b109a2a83f35c4c50c85f26f3d578fd022ec  src/emc/tp3/tp3_x3.h
-92e6624f4bd3472d343e88374b9da3df5526a15ed6167b230f7d33e4cd491328  src/emc/tp3/tp3chk.c
+07f3b7741afa1848cf352625d9a7956608d382cf78cb8963caf6b73036d4ee8a  src/emc/tp3/tp3chk.c
 20fecbeecd076214755ce2bbb321f932efbca617f0e81164def62101a1590570  src/emc/tp3/tp3chk_ax.h
 79be93015cbc2a24bb15392b3beb7db80597c6d1e86957f02b5c7107c315e3e2  src/emc/tp3/tp3chk_eprec.h
 26a39c8c82d0790ba2fc2e773b3b82dfb201b7e2e3e93020d3b948c111c58197  src/emc/tp3/tp3chk_eval.h
@@ -246,9 +258,9 @@ bdc2edb0720dde48792b52b8435073be821201210c584358939b73964066ac5d  src/emc/tp3/tp
 77a7d4746d802d2891538449c4a1ae39a20462529728e0c83eb87bf386b58870  src/emc/tp3/tp3g_walk.h
 c35f63668ee9b5d4475fa46d3a23787fc068c21f66a708aaaff90fcf4eecc06f  src/emc/tp3/tp3g_win.c
 b5b8a1eae1f7d1f58c7e693f7befd971ecd4d943c84e8d62e1f2470450b8b190  src/emc/tp3/tp3g_win.h
-454f1e175d1c21ea645fee95a3590a9804dda7c71916112e99f41adb865f3ded  src/emc/tp3/tp3log.py
+9236973e8e4493b63c65e0ad08fb6f4e0acbd627e056c0057626f354af642cec  src/emc/tp3/tp3log.py
 d0ae22429b70134b41653072f6f566cd73a788ce382d8678f1b82f88f8a2804d  src/emc/tp3/tp3mod.c
-733934a42b16113d94f94f8f9c2f9015378871e31e2967cc6fdeabffa26dc1bc  src/emc/tp3/tp3planner.c
+7991ab093fc118699199eff89d57e432b4ee7f1f6c3eb91ddc26ea5814351d65  src/emc/tp3/tp3planner.c
 680bcb1a4bd618d4954d2c10f4f074a6eec667a35ac9f9e2eb36f540086e7e8e  src/emc/tp3/tpn_geom.c
 9b5f957e1c24ab6d40fd7578695f22f0658af956f766a49032ece3f9a97c0aa4  src/emc/tp3/tpn_geom.h
 4345e9f0a06d04183639c2a08f15b6e097f4a729537cab7f95e6c3b267e0b73f  src/emc/tp3/x1_feed.h
@@ -263,6 +275,14 @@ af1ca640ef43f37784dd573a119e1bd993471c6ad53d650329543743867e39ea  tests/motion/g
 b61bdb94d91e7eb2cc79db83ac823a723893705b88dbe4b3431dca9d8f2d10a0  tests/motion/g64-e/test-ui.py
 7d52d4f4324693d1ef64963cd1d3881f1f729a3e4d560786ae7daa542b84798f  tests/motion/g64-e/test.ini
 33a55a94fcde8ec1eba35959cb3e335c729bd8e23530b818be5c3a8b78cf1983  tests/motion/g64-e/test.sh
+9238aa2bf5b22bde9c7757c8e94dd163021805599327611172af87ef0530e370  tests/motion/tp3-guards/.gitignore
+d250045fcc6cb1863676dc7f781e0bdb86bb496fc59a00e9eac5f12987afd5c4  tests/motion/tp3-guards/expected
+9d2c3caa3e90bcb07d79c58512d2d28eef2d918f5e68134c41f774b663f5220a  tests/motion/tp3-guards/line.ngc
+80b15aaa6476bd58d4651f496915a809e222576357e0c28caaf82a13812755c5  tests/motion/tp3-guards/sample.hal
+3ace9d6e72f5c2674bf760b9bb34ca2a7ebf2f6dbd4d58bb19dcff7d29044451  tests/motion/tp3-guards/skip
+09f9395538651a71c319d1eb4fbe93956bd07e358386cf6598f1927a24a9fbc9  tests/motion/tp3-guards/test-ui.py
+21eee51c9fd1a1306694ec5404d37dafd82fb281ac875d8bfb0c127b46b546f0  tests/motion/tp3-guards/test.ini
+9829c438416fffda2fa413347a9e58092ba4e16b01f37edfbd549d821f96f148  tests/motion/tp3-guards/test.sh
 15b234c24166dd1b03b923a418fa6ab80b0a0f2b777e58b90ec833bb4d60e3d2  tests/motion/tp3-interrupts/corner.ngc
 3ee6fb7da7d969e717b6dacb22530b6cb2d3152cb439b8888f3b4ceff25e5d70  tests/motion/tp3-interrupts/expected
 e917fde570b64594c4044a2f51b6188ffdee1f762bd3265326dafbbcc3449afb  tests/motion/tp3-interrupts/sample.hal
