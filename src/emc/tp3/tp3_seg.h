@@ -30,14 +30,15 @@
 #define TP3_SEG_C_KEY 0x54503243         /* "TP3C" */
 #define TP3_SEG_S_KEY 0x5450324C         /* "TP3L"; the K single-segment key 0x54503253 ("TP3S") is not used by S0, so a K binary finds no segment */
 #define TP3_SHM_MAGIC 0x54503253u
-#define TP3_SHM_VERSION 29u /* 29: in the record of a move that is not synchronized the pitch is the F of the program (fword), same place, same size. 28: section-local path coordinate s (rt_sec_w, cell section key). 27: single-writer takeover receipts. */
+#define TP3_SHM_VERSION 30u /* 30: the intake ring has 4096 slots, not 1024 (Seg-I + 3072 records; every other offset inside it and every other segment unchanged). 29: in the record of a move that is not synchronized the pitch is the F of the program (fword), same place, same size. 28: section-local path coordinate s (rt_sec_w, cell section key). 27: single-writer takeover receipts. */
 /* Version 16: Private revision of the v15 checked-X4 format: keyed pin, distinct publication sid, mixed-sid snapshot suffix boundaries; same shared sizes. 15 (private, mutually refusing with v14): Seg-S + 16,576 B at its end, the X4 tail block (tp3_split.h tp3_x4_blk: the RT command report and the latch history; one
                               * writer RT); the step slot's three unused trailing words W1069 / W1070 / W1071 become the entry identity (tp3_x1_shm.h TP3_X1_W_CFG / _JOB / _PUB) and a HEAD's empty body carries the
                               * TP3_X1_PRECW-word publication record (tp3_x1_shm.h), all under the entry hash W11; slot size, ring depths, cell format, Seg-I and Seg-C / Seg-V sizes and every older offset unchanged
                               * (Seg-S 1,836,480 -> 1,853,056 B); fixed capacities 512 / 2048 / LOCATE12 / 65536 unchanged; 14 (one-word semantic ABI exception): Seg-I x3_req (offset, size, alignment unchanged) is the ONE two-writer word: RT writes NONE / GRANT(G), the producer thread only COMMIT(G) by one compare-exchange from GRANT(G); the
                               * logical +1 request is that successful CAS (no request count is stored any more); x3_req_rs keeps one writer (the producer: the bound rest_seq, stored before the CAS) and no request meaning; every other word, owner, offset, size and capacity unchanged;
                               * a v13 process refuses this segment by the header version (and a v14 process a v13 one); 13 (one combined version): A1 chunk ring 256 -> 512 slots (864,448 B), cell ring 1024 -> 2048 cells (131,200 B); Seg-C steps at 864,512, cells at 3,060,096, Seg-C 3,191,296 B; Seg-V stamp at 3,191,296, Seg-V 3,191,424 B (source-derived); F2: Seg-I steps_hb line word 1 named x3_req (producer thread writes, RT reads; size unchanged); no record word, checksum, steps-ring format, Seg-I / Seg-S size change; 12: the cell ring of Seg-C and Seg-V 256 -> 1024 cells (TP3_X1_CELLS), the cell block 16,512 -> 65,664 B; Seg-C 2,644,480 -> 2,693,632 B, the Seg-V stamp 2,644,480 -> 2,693,632 and Seg-V 2,644,608 -> 2,693,760 B (source-derived); no record word, checksum, other ring or other offset changes; 11 (one combined internal version): Seg-V stamp word 11 = the snapshot tick, folded into the stamp hash after pub_ns; Seg-S + 128 B at its end: the age observation block (tp3_split_age); no other offset moves; 10 ( STEP 4): Seg-C steps xend_key / xend_bits (producer line) and vmap_seq / vmap_c / vmap_v (checker line), Seg-I rt_drive / x1_done (the old pad_rt[2]); sizes unchanged; 9 (S0): four segments, chunk seal words, limit block, intake hash; 8 (TEST tree only, X3): + status block 3 (256 B), x3_ctl (64 B); 7 (X2): + play log, status block 2; 6 (X1): + steps ring, cell ring, verdict log, status block; 5: band-2 limits in the chunk (D1, B5) */
-#define TP3_INTAKE_SLOTS 1024
+#define TP3_INTAKE_SLOTS 4096           /* lines that are handed over and not done: on lines of 0.005 mm 1024 were 5 mm of way, too little to look ahead on at speed */
+#define TP3_SEG_I_MORE ((TP3_INTAKE_SLOTS - 1024u) * sizeof(tp3_intake))  /* what Seg-I has grown by since its 1024 slots, for the sizes below */
 
 enum { TP3_SEG_I = 1, TP3_SEG_C = 2, TP3_SEG_V = 3, TP3_SEG_S = 4 };
 
@@ -228,12 +229,12 @@ _Static_assert(__builtin_offsetof(tp3_seg_c, steps) % 64u == 0u &&
 _Static_assert(sizeof(tp3_ring) == 938176u && __builtin_offsetof(tp3_seg_i, x3_req) == __builtin_offsetof(tp3_seg_i, steps_hb) + 8u &&
                __builtin_offsetof(tp3_seg_i, x3_req_rs) == __builtin_offsetof(tp3_seg_i, steps_hb) + 16u &&
                __builtin_offsetof(tp3_seg_i, reserved_od287) == __builtin_offsetof(tp3_seg_i, steps_hb) + 32u &&
-               __builtin_offsetof(tp3_seg_i, lim) == __builtin_offsetof(tp3_seg_i, steps_hb) + 64u && __builtin_offsetof(tp3_seg_i, refusal) == 566208u && sizeof(tp3_seg_i) == 566272u,
+               __builtin_offsetof(tp3_seg_i, lim) == __builtin_offsetof(tp3_seg_i, steps_hb) + 64u && __builtin_offsetof(tp3_seg_i, refusal) == 566208u + TP3_SEG_I_MORE && sizeof(tp3_seg_i) == 566272u + TP3_SEG_I_MORE,
                "Seg-I v22: the 64-byte RT refusal receipt follows the v21 intake");
 _Static_assert(__builtin_offsetof(tp3_seg_i, rt_sec_w) == __builtin_offsetof(tp3_seg_i, steps_hb) + 24u &&
                __builtin_offsetof(tp3_seg_i, reserved_od287) == __builtin_offsetof(tp3_seg_i, steps_hb) + 32u &&
                __builtin_offsetof(tp3_seg_i, rt_sec_w) == 280u && __builtin_offsetof(tp3_seg_i, lim) == 320u &&
-               __builtin_offsetof(tp3_seg_i, refusal) == 566208u && sizeof(tp3_seg_i) == 566272u, "v28 Seg-I");
+               __builtin_offsetof(tp3_seg_i, refusal) == 566208u + TP3_SEG_I_MORE && sizeof(tp3_seg_i) == 566272u + TP3_SEG_I_MORE, "v28 Seg-I");
 _Static_assert(__builtin_offsetof(tp3_seg_c, cells) == 3133824u && sizeof(tp3_seg_c) == 3265216u &&
                sizeof(tp3_seg_s) == 1902976u, "v28 sizes: Seg-C 3,265,216 B, Seg-S unchanged");
 /* v14: the grant / commit word x3_req. Tag in bits 63..62, token G in bits 61..0 (G != 0; RT's never-reused per-load counter seeded from the monotonic clock, see tp3_x3.c gr_grant).
