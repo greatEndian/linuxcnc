@@ -13,6 +13,7 @@ It stands on the work of others. LinuxCNC comes from its many authors. Parts of 
 
 | Update | What it brought |
 |---|---|
+| 6 | On a lathe a straight cut with `G95` follows the measured speed of the spindle in every servo cycle, also when it changes suddenly: the largest error of one turn fell from 5 to 0.4 % when the override is moved in one step, and from 24 to 2 % when the drive of the spindle goes off and on |
 | 5 | On a lathe the feed per revolution follows the spindle while its speed changes, also with fast spindles, and on rapid moves the spindle gets the speed of the next cut at once. When a limit is lowered while a program runs, the axes stop on the path and the program goes on; only where that is not possible from this place it still ends. 18 servo periods from 100 µs to 2 ms driven on the real clock without a missed cycle |
 | 4 | Behind an error the next program starts, LinuxCNC need not be closed. A program that ends in a chain of very short moves reaches its end. The graphs for every setting |
 | 3 | `G64 R3` switches back to tp3. On a slow PC the planner takes less computing time by itself. No crawl with an old machine file. At feed 0 a program waits as long as you like |
@@ -151,7 +152,13 @@ Behind every step a complete stop is stored:
 
 ## Lathes
 
-At constant surface speed (`G96`) the spindle changes its speed all the time while the tool goes to a smaller diameter. With `G95` the feed has to go with it, or the chip gets thicker and thinner. tp3 works out the motion some hundredths of a second ahead, so since update 5 it uses the speed that the spindle **will** have then: the measured speed, carried on, and always between the measured and the commanded one.
+At constant surface speed (`G96`) the spindle changes its speed all the time while the tool goes to a smaller diameter. With `G95` the feed has to go with it, or the chip gets thicker and thinner.
+
+**A straight cut that stands alone** (facing, roughing, a groove, drilling: the tool stands in front of it and behind it) follows the measured speed of the spindle in every servo cycle since update 6, as with LinuxCNC's own planner, but with limited jerk. So a sudden change is no problem there: the spindle override moved in one step, or the drive of the spindle off and on again.
+
+![A cut follows the spindle in every servo cycle: override moved in one step, drive of the spindle off and on](tp3/lathe-sudden.png)
+
+**A contour** (lines, arcs and rounded corners without a stop) is worked out some hundredths of a second ahead. There tp3 uses the speed that the spindle **will** have then: the measured speed, carried on, and always between the measured and the commanded one.
 
 ![Facing with constant surface speed: spindle speed, and how far every turn is off](tp3/lathe-chip.png)
 
@@ -159,8 +166,9 @@ At constant surface speed (`G96`) the spindle changes its speed all the time whi
 
 - **On rapid moves** the spindle already goes to the speed that the next cut needs. Before, its speed followed the diameter at which the tool was at that moment. So the axes wait less in front of the cut, and a move far out no longer slows the spindle down.
 - **What it needs:** the measured speed at `spindle.N.speed-in`, in revolutions per second, and `spindle.N.at-speed`. In front of every cut that begins behind a rapid move, a start of the spindle or a new speed the axes wait for `at-speed`, as in LinuxCNC. Inside a cut nothing can wait; there the feed follows.
-- **A sudden new speed** (the spindle override moved in one step): nobody can know how fast the spindle will follow before it begins. In our tests the tool then went up to 5 % too far or not far enough in one turn, for about 0.05 s. When the drive of the spindle was switched off and on again in the cut, it was up to 24 %.
+- **A sudden new speed in a contour** (the spindle override moved in one step): nobody can know how fast the spindle will follow before it begins. In our tests the tool then went up to 5 % too far or not far enough in one turn, for about 0.05 s. When the drive of the spindle was switched off and on again in the cut, it was up to 24 %.
 - **The measured speed is 0 or no number:** the tool stands.
+- **The signal of an encoder:** at servo periods below 1 ms tp3 takes the mean of the last millisecond. For a slow spindle connect the speed of the HAL component (`encoder.N.velocity`), which is smooth, not the difference of two counts: with that, one turn was up to 17 % off in our test at 100 rev/min and a servo period of 125 µs.
 - **How far down the surface speed can hold** depends on the spindle alone. Facing with 200 m/min and `F0.25`, a spindle that gains 2,000 rev/min per second keeps up down to a diameter of about 26 mm, one with 6,000 rev/min per second down to about 18 mm. Below that the surface speed falls, but the chip stays even.
 
 ## Four and five axes
