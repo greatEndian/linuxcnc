@@ -66,7 +66,11 @@ Every axis has three limits: `MAX_VELOCITY`, `MAX_ACCELERATION` and `MAX_JERK`. 
 
 ![Machining time and vibration for different jerk limits](tp3/jerk.png)
 
-A simple start value: **jerk = acceleration × the lowest frequency at which your machine swings.** With 2000 mm/s² and 50 Hz that is 100,000 mm/s³.
+A start value: **jerk = frequency³ × vibration ÷ 25**, with the lowest frequency at which your machine swings, in Hz, and the vibration you accept, in µm. With 50 Hz and 10 µm that is 50,000 mm/s³, with 25 Hz only 6,250 mm/s³. It comes from 190 setups of six programs in the simulator; the vibration is calculated from the motion, no machine was measured. The hint that stood here before, acceleration × frequency, gives far too much jerk for a machine that swings slowly.
+
+![Which jerk fits a machine, by its frequency and the vibration it may have](tp3/which-jerk.png)
+
+A larger tolerance (`G64 P`) made both CAM programs with short lines faster and calmer at the same time. At sharp corners it is faster, but not calmer.
 
 With `[TP3]AXIS_LIMITS = 1` (the default) every axis is used up to its own limit along the real path, not one common limit for all. It needs a machine without kinematics and a processor with AVX2, which most PCs have since 2013:
 

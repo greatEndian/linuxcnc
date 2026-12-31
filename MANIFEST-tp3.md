@@ -140,13 +140,14 @@ A report is public: everybody can read your INI file and your NC program. Look i
 New files with their SHA-256, then the files of LinuxCNC that were changed.
 
 ```
-1c90afc630437b6510633fe87b33ad1b1539dae9122ea5f069b750ec06bfc8a7  .github/README.md
+3bafc97b8a524797ba9abb994fbfe0183b750e7ef6058597c826bdfe24d30cd7  .github/README.md
 f1b4342cbed42493676967c90921950f32e966608c7eabe2956075e21043bfc7  .github/tp3/axis-limits.png
 6fa9a78f03ca41cc635a920784c4fb2764f0deec8cf5ed4949f5dacbe940f002  .github/tp3/corner-time.png
 b28214638f146a031ab879e583909f85b100f7130523c36d70d299b705c1801f  .github/tp3/corner-words.png
-392f0167ff2078d570b7cedaf8006f679159781874b00320fede366e7283f439  .github/tp3/jerk.png
+e78b64deaf6b46bf784fe37a145ace4f41afabcd7ed8f74ab20afcacc68f8c68  .github/tp3/jerk.png
 9161453c343fd04deef231dd909e52dd4be627f7d0716a46815e54095870fb12  .github/tp3/stored-stop.png
-59f27d16fd59215b943b25f7d2cace001b020b0faac7f4cefff54cb430667491  KNOWN-ISSUES-tp3.md
+d75bb180aca916737fbcb21c6fb9880e7511895addb8c42606004b0f774612a3  .github/tp3/which-jerk.png
+d9a4f6c4d0bde985d53bba35916a45034791a646c70f60cd6da6efaf8cc3525e  KNOWN-ISSUES-tp3.md
 051df3e31d65ebc1bb9fcc4534e4ded3f9da5ff50e90f4dfe78094f94c150bbf  configs/sim/axis/axis_mm_tp3.ini
 f46af818d5dc6c6715f0936ac243fab7ae154d9e78592a1bc849fdf690e767a8  configs/sim/axis/axis_mm_tp3_servo.ini
 cd9a3c53b5118143e777c4a4008a5d7d6ccc564b0335110ae974bd8301b7ff25  configs/sim/axis/vismach/5axis/table-rotary-tilting/xyzac-trt-tp3.ini
@@ -198,7 +199,7 @@ ae9a7750c67c5dea8f8f2eff6af775d7b484474dbc3754863b3d819196d9d2e9  src/emc/tp3/tp
 d02360f54bef173144c90a9c073920eb3eef01f9ab818853e70508bbeb7e1384  src/emc/tp3/tp3_period.h
 a83173d1c7336f550d8c232f09b124c57221b36ff2cb923f5f2967077d886a73  src/emc/tp3/tp3_piece.h
 5bab5eec9e4e418e641c6e20be753b7ca3f16e845ec5bcd9b48702f1e55b84d8  src/emc/tp3/tp3_port.h
-3b1dab117a681b9585db1575474c50e516c301406c81093d5286506d661c0d58  src/emc/tp3/tp3_prod.c
+6809f3c17635e5f10228ee891f99013b4432954721a01458e8abafb4baabbf0f  src/emc/tp3/tp3_prod.c
 3641aad3db93e6143e2fdda5d24e08cf3254e488dc2a0fca171690d04a5e7a97  src/emc/tp3/tp3_prod.h
 3c0cc9449fb573e6cd3ae2aa9486daa6697594c4dbcfc340e3b8991e7a256874  src/emc/tp3/tp3_prod_axes.h
 9759384b9112606fb28a244509ea8415f7b5b867706b94e505abb2c00ba9d0f7  src/emc/tp3/tp3_ring.c
@@ -296,6 +297,12 @@ af1ca640ef43f37784dd573a119e1bd993471c6ad53d650329543743867e39ea  tests/motion/g
 b61bdb94d91e7eb2cc79db83ac823a723893705b88dbe4b3431dca9d8f2d10a0  tests/motion/g64-e/test-ui.py
 7d52d4f4324693d1ef64963cd1d3881f1f729a3e4d560786ae7daa542b84798f  tests/motion/g64-e/test.ini
 33a55a94fcde8ec1eba35959cb3e335c729bd8e23530b818be5c3a8b78cf1983  tests/motion/g64-e/test.sh
+5909b161221f9607e15db74d4eccc218506ebbe1f3e4d89c96cd316fdd9820d6  tests/motion/tp3-after-error/expected
+3ace9d6e72f5c2674bf760b9bb34ca2a7ebf2f6dbd4d58bb19dcff7d29044451  tests/motion/tp3-after-error/skip
+9f7bd77bb00174ddb478b9ebd0356edbba143cc91223b677edca94d9d7c4da34  tests/motion/tp3-after-error/start.ngc
+08a5d95eb78569c346ad66f020e7263dfafb22b06a730eb7e07cf8a19caf43c1  tests/motion/tp3-after-error/test-ui.py
+28050b0f7116db66f2f26b79af3cd7ccad3a8e210e42da66f748e1af8a503165  tests/motion/tp3-after-error/test.ini
+ffe103ed9fd61a6c4c4686f2ed14565ee5940d49e376bbbc8e1a6dfd6991bba0  tests/motion/tp3-after-error/test.sh
 9238aa2bf5b22bde9c7757c8e94dd163021805599327611172af87ef0530e370  tests/motion/tp3-guards/.gitignore
 d250045fcc6cb1863676dc7f781e0bdb86bb496fc59a00e9eac5f12987afd5c4  tests/motion/tp3-guards/expected
 13ac8124ecef8486ccad51a9b9b90338f369ca318fb333e82103a723017f9b5f  tests/motion/tp3-guards/line.ngc
@@ -324,7 +331,7 @@ f88109a2120f9e6c109c9f7afa7ed10952603982e95786c08a5bb6e2cae65770  tests/motion/t
 57af7ab774f6fdedc381e4126ad9b869efe73e7ff43879f99a5e8b5828b9d55c  tests/motion/tp3-planners/short-lines.ngc
 8913a8cb234618cce2c337626815a6af100968c93380c545cb63ed45a1e66f5e  tests/motion/tp3-planners/short.ngc
 3ace9d6e72f5c2674bf760b9bb34ca2a7ebf2f6dbd4d58bb19dcff7d29044451  tests/motion/tp3-planners/skip
-1cd17017b62e491167c395695229cfec69f6c364f381d1fc5e85d2b585827bcd  tests/motion/tp3-planners/test-ui.py
+5a6cfdf79c1f6ab4080c9e9f51b21b7de0394bdae338355e43ebaf9989745adb  tests/motion/tp3-planners/test-ui.py
 fbe6807e35b34ea357499d271612afe8b9f0a80ac29ca98f711d4665a4ec4164  tests/motion/tp3-planners/test.ini
 aac61d09638fbb99a4d63bd194b3e6b91ad75ab51339158b642a3202e53c72f9  tests/motion/tp3-planners/test.sh
 e3bfb92701e7c62d935b6170706da857c6f557f2d678269e93efe1a006369e2a  tests/motion/tp3-planners/ways.ngc
