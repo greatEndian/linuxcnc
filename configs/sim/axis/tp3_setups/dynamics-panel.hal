@@ -1,0 +1,7 @@
+# [HAL]POSTGUI_HALFILE, with [DISPLAY]PYVCP = dynamics-panel.xml
+net dynamics-0 pyvcp.dynamics.machine-file   => dynamics.choose-0
+net dynamics-1 pyvcp.dynamics.roughing       => dynamics.choose-1
+net dynamics-2 pyvcp.dynamics.semi-finishing => dynamics.choose-2
+net dynamics-3 pyvcp.dynamics.finishing      => dynamics.choose-3
+net dynamics-waits  dynamics.waits  => pyvcp.waits
+net dynamics-active dynamics.active => pyvcp.active

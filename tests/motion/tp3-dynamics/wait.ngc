@@ -1,0 +1,7 @@
+(a foreign M-code sleeps 1 s; the move behind it still runs with the prior setup)
+G21 G90 G17 G40 G94 G64 P0.01
+F6000
+M131
+G1 X60
+G1 X0
+M2

@@ -1,0 +1,3 @@
+#!/bin/bash
+# a foreign M-code of the test that sleeps 1 s
+sleep 1

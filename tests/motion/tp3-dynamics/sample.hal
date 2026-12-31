@@ -1,0 +1,11 @@
+# the part "dynamics" of the example machine
+loadusr -W ../../../configs/sim/axis/tp3_setups/dynamics
+# X, Y, the two times of tp3 and the active setup, every servo cycle
+loadrt sampler depth=16000 cfg=ffsss
+setp sampler.0.enable 0
+addf sampler.0 servo-thread
+net x-cmd joint.0.pos-cmd => sampler.0.pin.0
+net y-cmd joint.1.pos-cmd => sampler.0.pin.1
+net cycle-ns tp3mod.cycle-ns => sampler.0.pin.2
+net exec-ns tp3mod.exec-ns => sampler.0.pin.3
+net active dynamics.active => sampler.0.pin.4

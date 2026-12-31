@@ -1,0 +1,7 @@
+(a setup the INI file does not have: the program ends, the move behind the word never runs)
+G21 G90 G17 G40 G94 G64 P0.01
+F6000
+G1 X5
+M287 P7
+G1 X40
+M2

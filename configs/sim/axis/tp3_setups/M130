@@ -1,0 +1,15 @@
+#!/bin/bash
+# M130 P3: mode 3 of [DYNAMICS] from here to the end of the program. The next
+# line has to be M66 E0 L0: only behind it LinuxCNC works out the moves with the
+# new limits. Without the mode in force the program ends here.
+trap '[ -n "${p:-}" ] && kill "$p" 2>/dev/null; exit 130' INT TERM
+n=${1%.*}
+halcmd setp dynamics.ask "$n" && halcmd setp dynamics.asker "$$" || exit 1
+for i in $(seq 100); do
+    refused=$(halcmd getp dynamics.refused) || exit 1
+    [ "$refused" = "$$" ] && exit 1                             # dynamics refused it and said why
+    [ "$(halcmd getp dynamics.active)" = "$n" ] && [ "$(halcmd getp dynamics.waits)" = "FALSE" ] \
+        && { trap "" INT TERM; halcmd setp dynamics.program "$n" && exit 0 || exit 1; }
+    sleep 0.05 & p=$!; wait "$p"; p=
+done
+exit 1

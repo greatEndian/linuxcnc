@@ -1,0 +1,10 @@
+(X with roughing, then Y with finishing)
+G21 G90 G17 G40 G94 G64 P0.01
+F6000
+M287 P1
+G1 X60
+G1 X0
+M287 P3
+G1 Y60
+G1 Y0
+M2

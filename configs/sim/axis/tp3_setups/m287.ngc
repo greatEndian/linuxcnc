@@ -1,0 +1,17 @@
+o<m287> sub
+o1 if [#<why> EQ 1]
+(abort, M287 on line %d#<n> refused: P is missing or is not a whole number 1 to 9)
+o1 elseif [#<why> EQ 2]
+(abort, M287 on line %d#<n> refused: the INI file has no [DYNAMICS]MODE_%d#<mode>)
+o1 elseif [#<why> EQ 3]
+(abort, M287 on line %d#<n> refused: the HAL part dynamics is not loaded)
+o1 elseif [#<why> EQ 4]
+(abort, M287 on line %d#<n> refused: not possible inside G41 or G42)
+o1 endif
+o10 if [#<same>]        (the mode is in force: no standstill)
+o<m287> return
+o10 endif
+M130 P#<mode>           (asks dynamics, ends when the mode is in force)
+M66 E0 L0               (LinuxCNC works out what follows with the new limits)
+o<m287> endsub
+M2

@@ -1,0 +1,19 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<pyvcp>
+  <labelframe text="Dynamics">
+    <font>("Helvetica",12)</font>
+    <radiobutton>
+      <choices>["machine-file","roughing","semi-finishing","finishing"]</choices>
+      <halpin>"dynamics"</halpin>
+      <initval>0</initval>
+    </radiobutton>
+    <hbox>
+      <led><halpin>"waits"</halpin><size>16</size><on_color>"yellow"</on_color><off_color>"grey"</off_color></led>
+      <label><text>"counts after the standstill"</text></label>
+    </hbox>
+    <hbox>
+      <label><text>"in force: mode "</text></label>
+      <sint><halpin>"active"</halpin><font>("Helvetica",14)</font></sint>
+    </hbox>
+  </labelframe>
+</pyvcp>

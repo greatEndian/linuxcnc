@@ -1,0 +1,187 @@
+#!/usr/bin/env python3
+# dynamics: one choice for acceleration and jerk of all axes (roughing, semi-finishing, finishing).
+# HAL: loadusr -W dynamics | INI: [DYNAMICS] MODE_1..MODE_9 = <acc%> <jerk%> <name>
+# Pins: select (in), choose-N (in), ask (in), asker (in), program (io), active (out, -1 if none), waits (out), refused (out)
+# Each setup has its own mark in ini.traj_max_acceleration; LinuxCNC's status alone says which is in force.
+
+import os
+import signal
+import sys
+import time
+
+import hal
+import linuxcnc
+
+ini = linuxcnc.ini(os.environ["INI_FILE_NAME"])
+PATH = "ini.traj_max_acceleration"  # written last: LinuxCNC's status shows its mark
+WAIT = 2.0                          # s before reporting a stalled change
+
+
+def read_modes():
+    found = {0: (1.0, 1.0, "as the machine file")}
+    for n in range(1, 10):
+        line = ini.find("DYNAMICS", "MODE_%d" % n)
+        if line is None:
+            continue
+        words = line.split()
+        try:
+            a, j = float(words[0]) / 100, float(words[1]) / 100
+            good = 0.01 <= a <= 1 and 0.01 <= j <= 1
+        except (ValueError, IndexError):
+            good = False
+        if not good:
+            sys.exit("dynamics: [DYNAMICS]MODE_%d = %s: wanted are acceleration and jerk in per cent "
+                     "of the machine's own limits, 1 to 100 each, and a name" % (n, line))
+        found[n] = a, j, " ".join(words[2:]) or "mode %d" % n
+    if len(found) < 2:
+        sys.exit("dynamics: the machine file has no MODE_1 in a section [DYNAMICS]")
+    seen = []
+    for n, (a, _, _) in sorted(found.items()):
+        sc = 1.0 if n == 0 else a * (1 - n * 1e-6)
+        for m, prev in seen:
+            if abs(sc - prev) <= 1e-8 * max(sc, prev):
+                sys.exit("dynamics: MODE_%d and %s would have the same mark in status; change one acceleration"
+                         % (n, "the machine file" if m == 0 else "MODE_%d" % m))
+        seen.append((n, sc))
+    return found
+
+
+def pins():
+    """LinuxCNC's pins for acceleration and jerk: of every joint, of every axis, of the path"""
+    places = ["%d." % n for n in range(int(ini.find("KINS", "JOINTS")))]
+    places += [a + "." for a in sorted(set(ini.find("TRAJ", "COORDINATES").lower())) if a in "xyzabcuvw"]
+    found = [("ini.%smax_%s" % (p, what), is_jerk) for p in places + ["traj_"] for is_jerk, what in enumerate(("acceleration", "jerk"))]
+    for pin, _ in found:
+        if hal.pin_has_writer(pin):
+            sys.exit("dynamics: a HAL file uses the pin %s itself, so dynamics cannot set it" % pin)
+    return found
+
+
+def read_limits():
+    """their values, those of the machine file, and the one of PATH; None until LinuxCNC fills them in"""
+    values = [(pin, is_jerk, hal.get_value(pin)) for pin, is_jerk in names]
+    if min(v for _, is_jerk, v in values if not is_jerk) <= 0:
+        return None
+    return ([(pin, is_jerk, v) for pin, is_jerk, v in values
+             if pin != PATH and (1 if is_jerk else 0) <= v < 1e9],
+            next(v for pin, _, v in values if pin == PATH))
+
+
+modes, names = read_modes(), pins()
+limits = before = marks = None
+
+h = hal.component("dynamics")
+h.newpin("select", hal.HAL_SINT, hal.HAL_IN)
+h.newpin("ask", hal.HAL_SINT, hal.HAL_IN)
+h.newpin("asker", hal.HAL_SINT, hal.HAL_IN)
+h.newpin("program", hal.HAL_SINT, hal.HAL_IO)
+h.newpin("active", hal.HAL_SINT, hal.HAL_OUT)
+h.newpin("waits", hal.HAL_BOOL, hal.HAL_OUT)
+h.newpin("refused", hal.HAL_SINT, hal.HAL_OUT)
+for n in modes:
+    h.newpin("choose-%d" % n, hal.HAL_BOOL, hal.HAL_IN)
+h.ready()
+
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+s, c = linuxcnc.stat(), linuxcnc.command()
+chosen = select = 0
+told = trying = since = None
+warned = False
+down = dict.fromkeys(modes, False)
+
+
+def active_of(val):
+    return next((n for n, m in marks.items() if abs(val - m) <= 1e-9 * m), -1)
+
+
+def m130_alive(pid):
+    if pid <= 0:
+        return False
+    try:
+        with open("/proc/%d/cmdline" % pid, "rb") as f:
+            args = f.read().split(b"\0")
+    except OSError:
+        return False
+    return any(os.path.basename(a) == b"M130" for a in args[:2] if a)
+
+
+try:
+    while True:
+        time.sleep(0.02)
+        if limits is None:
+            now = read_limits()
+            if now is not None and now == before:           # twice the same: all of them are filled in
+                limits, path = now
+                marks = {n: path if n == 0 else path * a * (1 - n * 1e-6) for n, (a, _, _) in modes.items()}
+                vals = sorted(marks.values())
+                if any(b - a <= 1e-5 for a, b in zip(vals, vals[1:])):
+                    c.error_msg("dynamics: [TRAJ]MAX_LINEAR_ACCELERATION (%g) is too small for distinct marks" % path)
+            before = now
+            continue
+        s.poll()
+        act = active_of(s.max_acceleration)
+        settled = act if act == active_of(hal.get_value(PATH)) else -1
+        in_m_code = s.exec_state == linuxcnc.EXEC_WAITING_FOR_SYSTEM_CMD
+        between = s.interp_state == linuxcnc.INTERP_IDLE and not in_m_code
+        if h["select"] != select:
+            select = chosen = h["select"]
+        for n in modes:
+            now = h["choose-%d" % n]
+            if now and not down[n]:
+                chosen = n
+            down[n] = now
+        prog = h["program"]
+        if between and prog and s.task_mode != linuxcnc.MODE_MDI:             # in MDI it holds
+            h["program"] = prog = 0
+        if h["refused"] and not m130_alive(h["refused"]):
+            h["refused"] = 0
+        asker = h["asker"]
+        asking = asker if asker != h["refused"] and m130_alive(asker) else 0
+        want = h["ask"] if asking else (prog or chosen)
+        if want not in modes:
+            h["active"] = act
+            if asking:
+                h["refused"] = asking
+            if (want, asking) != told:
+                c.error_msg("dynamics: the machine file has no MODE_%d" % want)
+            told, h["waits"] = (want, asking), False
+            trying = since = None
+            continue
+        told = None
+        in_force = settled == want
+        if in_force:
+            h["active"] = act
+            h["waits"] = False
+            if trying == (want, asking):
+                a, j, name = modes[want]
+                print("dynamics: %s: acceleration %g %%, jerk %g %% of the machine's limits" % (name, 100 * a, 100 * j), flush=True)
+            trying, since, warned = None, None, False
+            continue
+        h["waits"] = True
+        h["active"] = act
+        if not ((in_m_code if asking else between) and s.queue == 0 and s.inpos
+                and all(abs(j["velocity"]) < 1e-9 and not j["homing"] for j in s.joint[:s.joints])):
+            trying, since, warned = None, None, False
+            continue
+        if trying != (want, asking):
+            trying, since, warned = (want, asking), time.monotonic(), False
+        a, j, name = modes[want]
+        for pin, is_jerk, v in limits:
+            hal.set_p(pin, repr(max(1.0, v * j) if is_jerk else v * a))
+        hal.set_p(PATH, repr(marks[want]))
+        if not warned and time.monotonic() - since >= WAIT:
+            warned = True
+            if asking:
+                h["refused"] = asking
+            why = ("dynamics: LinuxCNC did not take the new limits within %g s: %s is not in force, %s"
+                   % (WAIT, name, "the program ends" if asking else "still trying"))
+            print(why, flush=True)
+            c.error_msg(why)
+except (KeyboardInterrupt, SystemExit, linuxcnc.error):
+    pass                                # LinuxCNC is closed
+except RuntimeError as why:             # LinuxCNC is closing: its ini pins go first
+    if not str(why).endswith("not found"):
+        raise
+    print("dynamics: ends, LinuxCNC's limits are gone (normal when it closes; without this part M287 is refused)", flush=True)
+finally:
+    h.exit()

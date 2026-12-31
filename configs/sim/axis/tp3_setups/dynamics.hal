@@ -1,0 +1,2 @@
+# loads the part "dynamics"; this folder lies beside the INI file
+loadusr -W ./tp3_setups/dynamics
