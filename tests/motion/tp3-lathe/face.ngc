@@ -1,0 +1,12 @@
+(facing with constant surface speed: the spindle speeds up all the time)
+G21 G18 G90 G40 G49 G8
+G64 P0.01
+G0 X24 Z5
+G96 D3000 S150 M3
+G95 F0.2
+G0 X20 Z0
+G1 X3
+G0 Z5
+G94 F200
+M5
+M2

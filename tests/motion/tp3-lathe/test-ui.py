@@ -1,0 +1,146 @@
+#!/usr/bin/env python3
+# Feed per revolution (G95): the tool goes with the spindle, also while the
+# spindle is changing its speed. The spindle is simulated.
+# Each part prints "part x: ok" or "part x: FAIL, why".
+
+import linuxcnc
+import linuxcnc_util
+import hal
+import math
+import os
+import sys
+import time
+
+here = os.path.dirname(os.path.abspath(__file__))
+ini = linuxcnc.ini(os.environ["INI_FILE_NAME"])
+T = 0.001                               # the servo period
+CUT = 8                                 # the line of the cut in both programs
+X, Z, MEASURED, TRUE, LINE = range(5)   # the columns of a sample, both speeds in rev/s
+
+h = hal.component("python-ui")
+sampler = hal.stream(h, hal.sampler_base, ini.find("TEST", "SAMPLE"))
+h.ready()
+
+c = linuxcnc.command()
+s = linuxcnc.stat()
+e = linuxcnc.error_channel()
+l = linuxcnc_util.LinuxCNC(command=c, status=s, error=e)
+samples = []
+
+
+class Failed(Exception):
+    pass
+
+
+def check(cond, why):
+    if not cond:
+        raise Failed(why)
+
+
+def drain():
+    while sampler.readable:
+        samples.append(sampler.read())
+
+
+def messages():
+    said = []
+    while True:
+        m = e.poll()
+        if not m:
+            return said
+        if m[0] in (linuxcnc.NML_ERROR, linuxcnc.OPERATOR_ERROR):
+            said.append(m[1])
+
+
+def wait(cond, what, timeout=30):
+    end = time.time() + timeout
+    while time.time() < end:
+        drain()
+        s.poll()
+        said = messages()
+        check(not said, "%s: %s" % (what, said and said[0]))
+        if cond():
+            return
+        time.sleep(0.002)
+    raise Failed("timed out waiting for %s, at X %.3f Z %.3f" % (what, s.position[0], s.position[2]))
+
+
+def idle():
+    return s.interp_state == linuxcnc.INTERP_IDLE and s.queue == 0 and s.inpos
+
+
+def run(program, steps=()):
+    """run a program; steps: (seconds behind the begin of the cut, what to do). The samples of the cut, 1 mm behind its begin and in front of its end, with the speed of the tool as last column"""
+    c.mode(linuxcnc.MODE_AUTO)
+    c.wait_complete()
+    c.program_open(os.path.join(here, program))
+    faults = hal.get_value("tp3mod.faults")
+    drain()
+    del samples[:]
+    hal.set_p("sampler.0.enable", "1")
+    c.auto(linuxcnc.AUTO_RUN, 1)
+    wait(lambda: s.motion_line == CUT and s.current_vel > 1.0, "the cut")
+    t0 = time.time()
+    for at, step in steps:
+        wait(lambda: time.time() - t0 >= at, "a step of the test")
+        step()
+    wait(idle, "the end of " + program)
+    time.sleep(0.05)
+    hal.set_p("sampler.0.enable", "0")
+    drain()
+    check(hal.get_value("tp3mod.faults") == faults, "a fault")
+    rows = [tuple(b) + (math.hypot(b[X] - a[X], b[Z] - a[Z]) / T,) for a, b in zip(samples, samples[1:]) if b[LINE] == CUT]
+    way, at = 0.0, []
+    for r in rows:
+        way += r[-1] * T
+        at.append(way)
+    check(way > 10.0, "the cut is only %.3f mm long" % way)
+    return [r for r, w in zip(rows, at) if 1.0 <= w <= way - 1.0]
+
+
+def part_a():
+    """constant surface speed: at every moment the chip is as thick as programmed"""
+    cut = run("face.ngc")
+    check(cut[-1][TRUE] > 2.0 * cut[0][TRUE], "the spindle does not speed up")
+    off = max((r[-1] / (0.2 * r[TRUE]) - 1.0 for r in cut), key=abs)
+    check(abs(off) < 0.04, "the chip is %+.1f %% off" % (100.0 * off))
+
+
+def part_b():
+    """a very quick spindle, half as fast and back again: the tool is never slower or faster than the spindle was in the last moment"""
+    hal.set_p("spindle-ramp.maxv", "100000")
+    try:
+        cut = run("turn.ngc", ((1.0, lambda: c.spindleoverride(0.5)), (2.5, lambda: c.spindleoverride(1.0))))
+    finally:
+        c.spindleoverride(1.0)
+        hal.set_p("spindle-ramp.maxv", "3000")
+    check(min(r[TRUE] for r in cut) < 26.0, "the spindle did not change its speed")
+    for k, r in enumerate(cut):
+        near = [q[TRUE] for q in cut[max(0, k - 80):k + 6]]
+        check(0.09 * min(near) < r[-1] < 0.11 * max(near), "the tool goes %.3f mm/s, the spindle allows %.3f to %.3f" % (r[-1], 0.1 * min(near), 0.1 * max(near)))
+
+
+def part_c():
+    """the measured speed is lost: the tool stands, and goes on when it is back"""
+    cut = run("turn.ngc", ((1.0, lambda: hal.set_p("spindle-lost.sel", "1")), (2.0, lambda: hal.set_p("spindle-lost.sel", "0"))))
+    lost = [k for k, r in enumerate(cut) if r[MEASURED] == 0.0]
+    check(len(lost) > 500, "the measured speed was not lost")
+    check(max(r[-1] for r in cut[lost[0] + 200:lost[-1]]) == 0.0, "the tool does not stand")
+
+
+c.state(linuxcnc.STATE_ESTOP_RESET)
+c.state(linuxcnc.STATE_ON)
+c.home(-1)
+c.wait_complete()
+l.wait_for_home([1, 1, 0, 0, 0, 0, 0, 0, 0])
+for name, part in (("a", part_a), ("b", part_b), ("c", part_c)):
+    try:
+        part()
+        print("part %s: ok" % name)
+    except Failed as why:
+        print("part %s: FAIL, %s" % (name, why))
+        c.abort()                       # the next part begins at a standstill
+        c.wait_complete()
+        time.sleep(0.5)
+        messages()
+    sys.stdout.flush()

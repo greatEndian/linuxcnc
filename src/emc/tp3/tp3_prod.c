@@ -5429,7 +5429,11 @@ static int refold_route(run_t *r, const uint64_t *w)
     }
     if (refold_rest.sid == r->sid && refold_rest.latch == latch && S < refold_rest.next) return 1;  /* back-off */
     /* a dragged slider: every take-over throws calculated motion away, and nobody can use one every few ms. The first value acts at once, then the newest one when the period is over. 0 never comes here, a Pause and a Stop neither */
-    if (tp3_prod_override_ns && now_clk(CLOCK_MONOTONIC) - took_at < tp3_prod_override_ns) return 1;
+    long long least = tp3_prod_override_ns;
+    const tp3_intake *act = &segi->intake.slot[w[TP3_X4R_ACT_ISEQ] % TP3_INTAKE_SLOTS];
+    if (least > TP3_X4_BATCH * 1000000LL && act->iseq == w[TP3_X4R_ACT_ISEQ] && (act->canon_type & TP3_CT_PER_REV))
+        least = TP3_X4_BATCH * 1000000LL;               /* feed per revolution: no hand moves this factor, it is that of the spindle */
+    if (now_clk(CLOCK_MONOTONIC) - took_at < least) return 1;
     const incumbent_row *row = owned_row(r, S);        /* NULL on HEAD / LAND: a finished section takes the value at the next one */
     if (!row) {
         refold_say("refuse", __LINE__, r, w, 0.0, 0.0, 0, 0);

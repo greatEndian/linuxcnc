@@ -511,6 +511,8 @@ static uint64_t iseq_started;           /* records below this one had their sync
 static uint64_t iseq_epoch0;            /* iseq_next when the queue was last forgotten: moves queued since are this epoch's */
 static double rev_ref;                  /* the spindle speed (rev/s) the moves in feed per revolution are planned with, one for all between two spindle words; 0 = the last queued move was another kind */
 static double rev_ratio = -1.0;         /* measured / planned spindle speed of the running move, once per cycle; below 0 = it is not in feed per revolution */
+/* what is known of the spindle of the last move in feed per revolution (rev_watch): its measured speed, one value per ms, the X beside it, and the speed it will have when the steps of now are driven */
+static struct { double v[32], x[32], soon; uint64_t beat; unsigned n; int spindle, c; } spin;
 #define REV_ROOM 2.0                    /* the factor of a move in feed per revolution goes up to REV_ROOM x the largest feed override: room for the spindle's own override (AXIS: at most that of the feed, if the INI names no other) and its swings */
 #define REV_TOP 1000.0                  /* rev/s (60000 rpm), above every spindle: the reference where the speed is not known (no S word; G96 without D and without a limit in the INI) */
 static uint64_t epoch_published = ~0ull;
@@ -1105,6 +1107,63 @@ static int spindles_at_speed(void)
         }
     }
     return 1;
+}
+
+/* the commanded speed of a spindle in rev/s, without its sign, for the tool at x: step for step as control.c writes it to the pin (constant surface speed, the largest speed of G96, both limits of the spindle) */
+static double rev_commanded(const spindle_status_t *sp, double x)
+{
+    const double most = fabs(sp->speed), d = fabs(sp->xoffset - x);
+    double c = sp->speed;
+
+    if (sp->css_factor != 0.0) {
+        if (d > 0.0) c = sp->css_factor / d;
+        c = fmax(-most, fmin(most, c * sp->net_scale));
+    } else {
+        c *= sp->net_scale;
+    }
+    if (c > 0.0) c = c > sp->max_pos_speed ? sp->max_pos_speed : fmax(c, sp->min_pos_speed);
+    else if (c < 0.0) c = c < sp->min_neg_speed ? sp->min_neg_speed : fmin(c, sp->max_neg_speed);
+    return fabs(c) / 60.0;
+}
+
+/* FEED PER REVOLUTION. A step is driven REV_AHEAD ms behind the measurement it is made with: a changed factor acts within T7 (32 ms), stands for a batch of steps (8 ms, 4 on the average), and LinuxCNC interpolates the position (2.5 ms). So these moves go with the speed the
+ * spindle will have then: the mean of REV_MEAN ms (an encoder counts in steps), carried on by its change over REV_BASE ms. Always between the measured and the commanded speed: a spindle goes to its
+ * command and stays there. In constant surface speed the commanded speed belongs to X, and X goes on as it moves now. Once per cycle; it calculates once per ms */
+enum { REV_AHEAD = 39, REV_MEAN = 5, REV_BASE = 20 };
+static void rev_watch(int spindle, long period)
+{
+    const spindle_status_t *sp = &mot_status->spindle_status[spindle];
+    const long p = period > 0 ? period : 1000000;           /* a bad period is reported elsewhere and must not divide here */
+    const int every = p < 999000 ? (int)((999000 + p - 1) / p) : 1;         /* so many cycles from value to value: the least that make 1 ms (3 of 400 us are 1.2 ms) */
+    const double now = fabs(sp->spindleSpeedIn), x = mot_status->carte_pos_cmd.tran.x, dt = 1e-6 * p * every;      /* dt: ms from value to value */
+    double a = 0.0, b = 0.0, c;
+    int i;
+
+    if (spindle == spin.spindle && mot_status->heartbeat == spin.beat) return;      /* called once more in the same servo cycle (motion fills its interpolator) */
+    if (spindle != spin.spindle || mot_status->heartbeat - spin.beat != 1u) spin.n = 0;       /* another spindle; or not called for a while (jogging, machine off): what was then says nothing */
+    spin.spindle = spindle;
+    spin.beat = mot_status->heartbeat;
+    if (!(now > 0.0) || !tp3_isfinite(now)) {       /* the spindle stands, or the measured speed is no number: the tool stands at once, and what was before says nothing */
+        spin.n = 0;
+        spin.soon = 0.0;
+        return;
+    }
+    if (spin.n && ++spin.c < every) return;
+    spin.c = 0;
+    spin.v[spin.n % 32u] = now;
+    spin.x[spin.n % 32u] = x;
+    spin.n++;
+    spin.soon = spin.v[(spin.n - 1u) % 32u];
+    if (spin.n < REV_BASE + REV_MEAN) return;
+    for (i = 1; i <= REV_MEAN; i++) {
+        a += spin.v[(spin.n - i) % 32u];
+        b += spin.v[(spin.n - i - REV_BASE) % 32u];
+    }
+    a /= REV_MEAN;
+    b /= REV_MEAN;
+    c = rev_commanded(sp, x + (x - spin.x[(spin.n - 2u) % 32u]) * (REV_AHEAD / dt));
+    spin.soon = a + (a - b) / REV_BASE * (REV_AHEAD / dt + 0.5 * (REV_MEAN - 1));
+    spin.soon = fmax(fmin(a, c), fmin(fmax(a, c), spin.soon));
 }
 
 static void toggle_dios(syncdio_t *io)
@@ -2316,10 +2375,14 @@ int tpRunCycle(TP_STRUCT * tp, long period)
     tp3_x1_diag_commit_n = 0u;
     publish_epoch();
     rev_ratio = -1.0;
-    if (mot_status && iseq_done < iseq_next && seg_of(iseq_done)->per > 0.0) {     /* the move whose factor motion has stored for this cycle (x4_act_in) */
-        const tp3_seg *rs = seg_of(iseq_done);
-        rev_ratio = fabs(mot_status->spindle_status[rs->spindle].spindleSpeedIn) * rs->per;
-        if (!tp3_isfinite(rev_ratio)) rev_ratio = 0.0;       /* a measured speed that is no number: the tool stands */
+    if (mot_status) {
+        const tp3_seg *rs = iseq_done < iseq_next && seg_of(iseq_done)->per > 0.0 ? seg_of(iseq_done) : NULL;     /* the move whose factor motion has stored for this cycle (x4_act_in) */
+        rev_watch(rs ? rs->spindle : spin.spindle, period);
+        if (rs) {       /* the tool that waits for "at speed" begins with the commanded speed */
+            const int waits = rs->atspeed && iseq_done >= iseq_started && !spindles_at_speed();
+            rev_ratio = (waits ? rev_commanded(&mot_status->spindle_status[rs->spindle], mot_status->carte_pos_cmd.tran.x) : spin.soon) * rs->per;
+            if (!tp3_isfinite(rev_ratio)) rev_ratio = 0.0;
+        }
     }
     if (x1_enable && diag) {                    /* X1 test hook: a rising edge of x1-epoch-bump starts a new epoch at the next tick */
         int bump = hal_get_bool(x1p->bump) ? 1 : 0;

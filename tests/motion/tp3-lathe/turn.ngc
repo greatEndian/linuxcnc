@@ -1,0 +1,12 @@
+(a long turning cut: the speed of the spindle is changed from outside)
+G21 G18 G90 G40 G49 G8
+G64 P0.01
+G0 X24 Z2
+G97 S3000 M3
+G95 F0.1
+G0 X20
+G1 Z-28
+G0 X24
+G94 F200
+M5
+M2
