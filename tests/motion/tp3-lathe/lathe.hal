@@ -3,8 +3,9 @@
 loadrt trivkins coordinates=xz
 loadrt [EMCMOT]EMCMOT servo_period_nsec=[EMCMOT]SERVO_PERIOD num_joints=[KINS]JOINTS
 loadrt limit2 names=spindle-ramp
-loadrt scale names=spindle-slip,spindle-rps
-loadrt mux2 names=spindle-lost,spindle-gap
+loadrt scale names=spindle-slip,spindle-rps,spindle-twice
+loadrt mux2 names=spindle-lost,spindle-gap,spindle-pulse,spindle-sparse
+loadrt not names=spindle-other
 loadrt edge names=spindle-gap-once
 loadrt near names=spindle-near
 loadrt sampler depth=32000 cfg=fffffs
@@ -13,6 +14,10 @@ addf spindle-slip servo-thread
 addf spindle-rps servo-thread
 addf spindle-lost servo-thread
 addf spindle-gap-once servo-thread
+addf spindle-other servo-thread
+addf spindle-twice servo-thread
+addf spindle-pulse servo-thread
+addf spindle-sparse servo-thread
 addf spindle-gap servo-thread
 addf spindle-near servo-thread
 addf motion-command-handler servo-thread
@@ -38,7 +43,14 @@ net spindle-true spindle-rps.out => spindle-lost.in0 sampler.0.pin.3
 # a gap in the signal: a rising edge of spindle-gap-once.in makes the measured speed 0 for one servo cycle
 setp spindle-gap-once.in-edge 0
 setp spindle-gap-once.out-width-ns [EMCMOT]SERVO_PERIOD
-net spindle-kept spindle-lost.out => spindle-gap.in0
+# an encoder at low speed: with spindle-sparse.sel set every second servo cycle has no count and reads 0, the cycles between them
+# read twice the speed, so the mean of the signal is still the speed of the spindle
+setp spindle-twice.gain 2
+net spindle-every-other spindle-other.out => spindle-other.in spindle-pulse.sel
+net spindle-kept spindle-lost.out => spindle-twice.in spindle-sparse.in0
+net spindle-doubled spindle-twice.out => spindle-pulse.in0
+net spindle-pulsed spindle-pulse.out => spindle-sparse.in1
+net spindle-counted spindle-sparse.out => spindle-gap.in0
 net spindle-gap-now spindle-gap-once.out => spindle-gap.sel
 net spindle-measured spindle-gap.out => spindle.0.speed-in sampler.0.pin.2
 net spindle-at-speed spindle-near.out => spindle.0.at-speed

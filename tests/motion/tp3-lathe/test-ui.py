@@ -179,12 +179,42 @@ def part_g():
     check(abs(off) < 0.05, "the chip is %+.1f %% off" % (100.0 * off))
 
 
+def sparse():
+    """from now on every second servo cycle reads 0 and the others twice the speed: an encoder with less than one count per cycle"""
+    hal.set_p("spindle-sparse.sel", "1")
+
+
+def sparse_cut(program, at, per, lines=(CUT,)):
+    """the largest error of the chip, 0.3 s behind the begin of such a signal: by then the last 64 readings are all of that kind"""
+    try:
+        cut = run(program, ((at, sparse),), lines)
+    finally:
+        hal.set_p("spindle-sparse.sel", "0")
+    first = next(k for k, r in enumerate(cut) if r[MEASURED] > 1.5 * r[TRUE])
+    rest = cut[first + 300:]
+    check(len(rest) > 300, "only %d cycles of the cut with such a signal" % len(rest))
+    check(sum(1 for r in rest if r[MEASURED] == 0.0) > 0.4 * len(rest), "the signal is not 0 in every second cycle")
+    return max((r[-1] / (per * r[TRUE]) - 1.0 for r in rest), key=abs)
+
+
+def part_h():
+    """a signal that is 0 in every second cycle while the spindle turns steadily: the zeros are readings, not gaps, and the tool goes with the mean of all of them"""
+    off = sparse_cut("turn.ngc", 0.5, 0.1)
+    check(abs(off) < 0.05, "the chip is %+.1f %% off" % (100.0 * off))
+
+
+def part_i():
+    """the same in a contour"""
+    off = sparse_cut("contour.ngc", 0.3, 0.2, (CUT, CUT + 1, CUT + 2))
+    check(abs(off) < 0.05, "the chip is %+.1f %% off" % (100.0 * off))
+
+
 c.state(linuxcnc.STATE_ESTOP_RESET)
 c.state(linuxcnc.STATE_ON)
 c.home(-1)
 c.wait_complete()
 l.wait_for_home([1, 1, 0, 0, 0, 0, 0, 0, 0])
-for name, part in (("a", part_a), ("b", part_b), ("c", part_c), ("d", part_d), ("e", part_e), ("f", part_f), ("g", part_g)):
+for name, part in (("a", part_a), ("b", part_b), ("c", part_c), ("d", part_d), ("e", part_e), ("f", part_f), ("g", part_g), ("h", part_h), ("i", part_i)):
     try:
         part()
         print("part %s: ok" % name)
