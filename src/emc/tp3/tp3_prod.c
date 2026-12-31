@@ -5983,7 +5983,10 @@ static int terminal_landed(const run_t *r)
 {
     jobrec_t previous = { .xe = r->xe, .rest_x = r->row.s1 };
     x3land_t observed;
-    return x3_land_rest(&previous, last_req_rs, &observed);
+    const int there = x3_land_rest(&previous, last_req_rs, &observed);
+    /* END without LAND is no wrong end but a planned stop on the way: what comes behind it was not out in time to be driven into without standing. The job goes on from there as from every other such stop:
+     * REST_STOPPED comes with this report or the next one (wait_terminal_land, reserve_batch), else the wait ends loud */
+    return there < 0 && observed.sxm == 0u && (uint32_t)observed.sw == (uint32_t)TP3_X3_ST_REST && !(observed.gw & TP3_X3_W2_LAND) ? 0 : there;
 }
 
 /* v14 replaces stage 3 below: x3_req is the two-writer grant / commit word; this thread acquires RT's GRANT(G) BEFORE its stage-2 reads and publishes the request ONLY by one CAS GRANT(G) -> COMMIT(G)
