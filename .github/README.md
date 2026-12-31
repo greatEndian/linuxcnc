@@ -7,7 +7,7 @@ It stands on the work of others. LinuxCNC comes from its many authors. Parts of 
 
 > **Simulation only.** tp3 has never moved a real machine. Do not connect it to one. This is a test version, and we want to hear what goes wrong.
 
-[Build and start](../MANIFEST-tp3.md#build-and-start) | [All words in detail](../MANIFEST-tp3.md) | [Known issues](../KNOWN-ISSUES-tp3.md)
+[Build and start](../MANIFEST-tp3.md#build-and-start) | [Which setting does what](#which-setting-does-what) | [All words in detail](../MANIFEST-tp3.md) | [Known issues](../KNOWN-ISSUES-tp3.md)
 
 ## What it does for you
 
@@ -60,19 +60,53 @@ Where an arc or a thread meets the corner, the curve always has degree 5.
 
 **A line that runs into an arc** has no corner, but the curvature jumps there. `[TP3]TANGENT_TOLERANCE` allows these places a tolerance of their own.
 
-## Speed, acceleration and jerk
+## Which setting does what
 
-Every axis has three limits: `MAX_VELOCITY`, `MAX_ACCELERATION` and `MAX_JERK`. The jerk says how fast the acceleration may change. It decides how calm a machine runs and how much time a program takes:
+Every axis has three limits: `MAX_VELOCITY`, `MAX_ACCELERATION` and `MAX_JERK`. The tolerance comes from the program (`G64 P`). In short: **the tolerance comes from the part, the jerk from the machine, and the acceleration only has to be as high as the short ways can use.**
+
+The graphs show 196 setups of six programs, measured with tp3 on a simulated machine. The vibration is calculated from the motion, for a machine with one frequency of its own; no real machine was measured.
+
+### Jerk: the switch between fast and calm
+
+The jerk says how fast the acceleration may change. The vibration grows in step with it, and the time saved gets smaller and smaller:
 
 ![Machining time and vibration for different jerk limits](tp3/jerk.png)
 
-A start value: **jerk = frequency³ × vibration ÷ 25**, with the lowest frequency at which your machine swings, in Hz, and the vibration you accept, in µm. With 50 Hz and 10 µm that is 50,000 mm/s³, with 25 Hz only 6,250 mm/s³. It comes from 190 setups of six programs in the simulator; the vibration is calculated from the motion, no machine was measured. The hint that stood here before, acceleration × frequency, gives far too much jerk for a machine that swings slowly.
+### Which jerk fits a machine
+
+A start value: **jerk = frequency³ × vibration ÷ 25**, with the lowest frequency at which your machine swings, in Hz, and the vibration you accept, in µm.
+
+| The machine swings at | Finishing, 2 µm | Semi-finishing, 10 µm | Roughing, 25 µm |
+|---|---|---|---|
+| 25 Hz | 1,250 mm/s³ | 6,250 mm/s³ | 15,625 mm/s³ |
+| 50 Hz | 10,000 mm/s³ | 50,000 mm/s³ | 125,000 mm/s³ |
+| 100 Hz | 80,000 mm/s³ | 400,000 mm/s³ | 1,000,000 mm/s³ |
 
 ![Which jerk fits a machine, by its frequency and the vibration it may have](tp3/which-jerk.png)
 
-A larger tolerance (`G64 P`) made both CAM programs with short lines faster and calmer at the same time. At sharp corners it is faster, but not calmer.
+The hint that stood here before update 4, acceleration × frequency, gives far too much jerk for a machine that swings slowly.
 
-With `[TP3]AXIS_LIMITS = 1` (the default) every axis is used up to its own limit along the real path, not one common limit for all. It needs a machine without kinematics and a processor with AVX2, which most PCs have since 2013:
+### Acceleration: only as much as the jerk can use
+
+![Machining time and vibration for different acceleration limits](tp3/acceleration.png)
+
+### Tolerance: the first 0.02 mm save most
+
+With short lines a larger tolerance saves the most time up to about 0.02 mm. In both CAM programs the vibration at 50 Hz fell as well, by 35 and 43 % between 0.002 and 0.02 mm; above that it changed less. At sharp corners a tolerance below about 0.01 mm is slower than an exact stop (`G61`).
+
+![Machining time and distance from the path for different tolerances](tp3/tolerance.png)
+
+### Jerk and tolerance together
+
+![Time and vibration of one program for six jerk limits and five tolerances](tp3/jerk-and-tolerance.png)
+
+### Three setups, as an example
+
+![Roughing, semi-finishing and finishing with one program: time, distance from the path, vibration](tp3/three-setups.png)
+
+### Every axis up to its own limit
+
+With `[TP3]AXIS_LIMITS = 1` (the default) every axis is used up to its own limit along the real path, not one common limit for all. It needs a machine without kinematics and a processor with AVX2 and FMA, which most PCs have since 2013:
 
 ![Extra machining time without limits axis by axis](tp3/axis-limits.png)
 
@@ -81,6 +115,13 @@ With `[TP3]AXIS_LIMITS = 1` (the default) every axis is used up to its own limit
 - **Feed, rapid and velocity sliders, `M52`:** they act inside the line that is running, without a stop. When you drag a slider, the newest value counts and the last one is never lost (`[TP3]OVERRIDE_PERIOD`).
 - **Pause, feed hold, 0 % and Stop:** the axes begin to stop within 26 ms (27 ms at a few servo periods), with limited jerk, and stay on the path.
 - **Outputs in step with the motion:** `M62`, `M63` and `M67`.
+- **After an error:** the next program starts, LinuxCNC need not be closed. The few exceptions are in the [known issues](../KNOWN-ISSUES-tp3.md).
+
+How much a higher feed brings depends on the path:
+
+![Time at 50 % and at 200 % feed for six programs](tp3/feed.png)
+
+Behind every step a complete stop is stored:
 
 ![Behind every step a complete stop is stored](tp3/stored-stop.png)
 

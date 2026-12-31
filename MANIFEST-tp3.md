@@ -140,12 +140,17 @@ A report is public: everybody can read your INI file and your NC program. Look i
 New files with their SHA-256, then the files of LinuxCNC that were changed.
 
 ```
-3bafc97b8a524797ba9abb994fbfe0183b750e7ef6058597c826bdfe24d30cd7  .github/README.md
+b8828e70b917968743cb0e338624484ad55631e036c35e792138769197f9a3ae  .github/README.md
+20220d5f1ee41405914ee3f0a090b5bcb5abc53256417e1def121ebab1b739b3  .github/tp3/acceleration.png
 f1b4342cbed42493676967c90921950f32e966608c7eabe2956075e21043bfc7  .github/tp3/axis-limits.png
 6fa9a78f03ca41cc635a920784c4fb2764f0deec8cf5ed4949f5dacbe940f002  .github/tp3/corner-time.png
 b28214638f146a031ab879e583909f85b100f7130523c36d70d299b705c1801f  .github/tp3/corner-words.png
+79c93c68d380f1968e9e5ee44258200a8717fa5ec2d764aa7b59c3b6ba7dc39e  .github/tp3/feed.png
+db27a2d8f6c2644b19e864a05790d76fe6b61a1ec4c1fc8d849ebb38bbd922b4  .github/tp3/jerk-and-tolerance.png
 e78b64deaf6b46bf784fe37a145ace4f41afabcd7ed8f74ab20afcacc68f8c68  .github/tp3/jerk.png
 9161453c343fd04deef231dd909e52dd4be627f7d0716a46815e54095870fb12  .github/tp3/stored-stop.png
+2d819ba356bcab3364ca565a7854e37d3ac5d632dfb06a63226386f3d9c93873  .github/tp3/three-setups.png
+35851c69117b82aa763c0bd9625a1d4248108c4a896e268a7c292ee7929920a9  .github/tp3/tolerance.png
 d75bb180aca916737fbcb21c6fb9880e7511895addb8c42606004b0f774612a3  .github/tp3/which-jerk.png
 d9a4f6c4d0bde985d53bba35916a45034791a646c70f60cd6da6efaf8cc3525e  KNOWN-ISSUES-tp3.md
 051df3e31d65ebc1bb9fcc4534e4ded3f9da5ff50e90f4dfe78094f94c150bbf  configs/sim/axis/axis_mm_tp3.ini
