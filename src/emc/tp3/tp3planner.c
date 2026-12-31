@@ -2724,6 +2724,17 @@ static int carry_over(void)
             break;
         }
     }
+    if (kf < 0 && nout < OUTBOX_CUTS - 3) {
+        /* all its moves lie within the reserve (lines much shorter than run_reach): the older half goes out, the newer half stays for the rounding or the curve at its end. Closing it here would
+         * leave a corner that comes next no room at all */
+        int first = 0;
+        while (first < pend.nmid && pend.mid_u[first] <= pend.pub_u) {
+            first++;
+        }
+        if (pend.nmid - first >= 2) {
+            kf = first + (pend.nmid - first) / 2 - 1;
+        }
+    }
     if (kf < 0 || nout >= OUTBOX_CUTS - 3) {
         p2c_forced++;
         return 0;
@@ -3259,9 +3270,38 @@ static int run_open(const tp3_bmove *bm)
     const double L = pend.bm.geom.L, from = held_from();
     const int ended = nout > 0 ? outbox[nout - 1].piece.seg_end : p45_prev.seg_end;
     double u = from > 0.0 && from == pend.pub_u && !ended ? from : 0.5 * (from + L);    /* behind a stop, or where the chunk before reports the end of a move, first a straight piece: the curve begins inside its move (chk_run_piece) */
+    /* so far before the end of the held line the curve begins at most: the widest average there is, and no more than the lines to come can fill. The average is as wide as TP3_RUN_SIDE lines at most,
+     * and what it needs to know lies twice as far ahead: from 5 mm back, lines of 0.005 mm would fill the ring of the run before its first piece is out, and the run would have to end there */
+    const double back = fmin(TP3_REACH, TP3_RUN_SIDE * bm->geom.L);
+    double mid[TP3_PIECE_MIDS];
+    int mpt[TP3_PIECE_MIDS], nm = 0, k;
     tpn_axlim ax;
     tpn_vec p, d1, d2, w;
-    u = fmax(u, L - TP3_REACH);
+    if (from > pend.pub_u) {
+        /* the held line is a straight one of several moves, and content_cuts has left run_reach of it unpublished for the rounding at its end. The curve begins there, not in the last of its moves:
+         * on lines of 0.005 mm that left 0.0025 mm before the first corner, and the tool all but stood there. The moves behind the start go into the run as its first lines */
+        const double t = fmax(pend.pub_u, L - back);
+        double lo = pend.pub_u, hi = L;
+        for (k = 0; k < pend.nmid; k++) {
+            if (pend.mid_u[k] > pend.pub_u && pend.mid_u[k] <= t) {
+                lo = fmax(lo, pend.mid_u[k]);
+            } else if (pend.mid_u[k] > t) {
+                hi = fmin(hi, pend.mid_u[k]);
+            }
+        }
+        if (t == pend.pub_u) {
+            u = t > 0.0 && !ended ? t : 0.5 * (t + hi);
+        } else {
+            u = t - lo > 2.0 * TP3_ROOM_MIN && hi - t > 2.0 * TP3_ROOM_MIN ? t : 0.5 * (lo + hi);        /* inside a move */
+        }
+        for (k = 0; k < pend.nmid; k++) {
+            if (pend.mid_u[k] > u) {
+                mid[nm] = pend.mid_u[k];
+                mpt[nm++] = pend.mid_pt[k];
+            }
+        }
+    }
+    u = fmax(u, L - back);
     if (!(L - u > 2.0 * TP3_ROOM_MIN)) {
         return 0;
     }
@@ -3274,7 +3314,7 @@ static int run_open(const tp3_bmove *bm)
     axis_limits(&pend.r, &ax);
     run_weights(bm, &w);
     const tp3_rfeed f = run_feeds(&pend.bm, &pend.r);
-    tp3_run_begin(&rn, &p, &pend.bm.geom.g, L - u, &f, &w, &ax, TP3_REACH);
+    tp3_run_begin(&rn, &p, &pend.bm.geom.g, (nm > 0 ? mid[0] : L) - u, &f, &w, &ax, TP3_REACH);
     if (nout > 0 || p45_have) {                 /* directly behind a rounding or another run, without a straight piece between them */
         chk_jend e = p45_prev;
         if (nout > 0) {
@@ -3284,8 +3324,15 @@ static int run_open(const tp3_bmove *bm)
             run_from(e.endp, e.endt, e.endk);
         }
     }
-    rnx.iseq0 = pend.r.iseq;
+    rnx.iseq0 = pend.r.iseq - (uint64_t)nm;
     run_note(0, &pend.bm, &pend.r);
+    for (k = 0; k < nm; k++) {          /* the moves of the straight line behind the start: the same line, feed and limits (they were joined for that), each with its own planner type */
+        tpn_vec q, e1, e2;
+        rnx.pt[k] = mpt[k];
+        tpnGeomEval(&pend.bm.geom, mid[k], &q, &e1, &e2);
+        run_note((unsigned)k + 1u, &pend.bm, &pend.r);
+        (void)tp3_run_add(&rn, &q, &pend.bm.geom.g, (k + 1 < nm ? mid[k + 1] : L) - mid[k], &f);
+    }
     rnx.on = 1;
     rnx.last = 0;
     return 1;
@@ -4766,7 +4813,7 @@ static int run_ahead(const tp3_intake_ring *in, uint64_t cons, uint64_t prod)
 {
     const tp3_intake *was = &pend.r;
     tp3_bmove a, b;
-    int n;
+    int n, late = 0;
     rnx.ahead = 0;
     if (!short_lines || !gw_on || !gw_open_mode() || rnx.on || !pend.active || pend.stop || pend.r.kind != TP3_IN_LINE || pend.bm.geom.type != TPN_LINE) {
         return 1;
@@ -4780,7 +4827,13 @@ static int run_ahead(const tp3_intake_ring *in, uint64_t cons, uint64_t prod)
         if (n == 0) {
             tpn_axlim ax;
             axis_limits(q, &ax);
-            if (!run_worth(&a, a.geom.L - held_from(), &b, &ax, fmin(run_want(&a, was), tp3_ovr_mul(b.vreq, fmax(1.0, q->max_feed_scale))))) {
+            late = !run_worth(&a, a.geom.L - held_from(), &b, &ax, fmin(run_want(&a, was), tp3_ovr_mul(b.vreq, fmax(1.0, q->max_feed_scale))));
+        } else if (n == 1 && late) {
+            /* the first corner is easy, the one behind it is not (a long line that runs straight into short ones): the run begins with the held line all the same, which has room for the start of
+             * the curve; one line later it would begin in the middle of a short line */
+            tpn_axlim ax;
+            axis_limits(q, &ax);
+            if (!run_worth(&a, a.geom.L, &b, &ax, fmin(run_want(&a, was), tp3_ovr_mul(b.vreq, fmax(1.0, q->max_feed_scale))))) {
                 return 1;
             }
         }
