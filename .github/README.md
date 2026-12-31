@@ -196,7 +196,7 @@ At a change between the two the axes stand for a moment. Probing, locking turnin
 ## The PC
 
 - Debian 12 or 13 on a 64 bit PC with four processor cores or more. `scripts/tp3-install` installs the packages that the build needs and builds LinuxCNC in one folder.
-- **Processor:** tp3 runs on every 64 bit PC. One function, every axis up to its own limit, also needs the instructions **AVX2 and FMA**. Most desktop processors since 2015 have them, and small PCs with an N95 or N100. Small PCs with a J1900, J4125 or N5105 and most Celeron and Pentium processors from before the end of 2020 do not: there one common limit along the path counts, and everything else works the same. `grep -c -w avx2 /proc/cpuinfo` prints 0 when they are missing.
+- **Processor:** tp3 runs on every 64 bit PC. One function, every axis up to its own limit, also needs the instructions **AVX2 and FMA**. Most desktop processors since 2015 have them, and small PCs with an N95 or N100. Small PCs with a J1900, J4125 or N5105 and most low-cost desktop processors from before the end of 2020 do not: there one common limit along the path counts, and everything else works the same. `grep -c -w avx2 /proc/cpuinfo` prints 0 when they are missing.
 - Servo periods from 62.5 µs to 2 ms, see the table below.
 - On a slow PC the planner takes less computing time by itself. A dense program then lasts a little longer. With only two processor cores (simulation) 27 programs took 0.4 % longer on average, 8 % in the worst case, and the motion is less smooth.
 - `scripts/tp3-machine-setup` prepares a PC for realtime. It shows its plan first and can take everything back. `scripts/tp3-machine-check` says what is missing.
