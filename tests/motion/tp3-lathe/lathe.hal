@@ -6,7 +6,7 @@ loadrt limit2 names=spindle-ramp
 loadrt scale names=spindle-slip,spindle-rps
 loadrt mux2 names=spindle-lost
 loadrt near names=spindle-near
-loadrt sampler depth=32000 cfg=ffffs
+loadrt sampler depth=32000 cfg=fffffs
 addf spindle-ramp servo-thread
 addf spindle-slip servo-thread
 addf spindle-rps servo-thread
@@ -27,12 +27,12 @@ setp spindle-slip.gain 0.99
 setp spindle-rps.gain 0.0166666666666667
 setp spindle-near.scale 1.1
 setp spindle-near.difference 10
-net spindle-cmd spindle.0.speed-out => spindle-ramp.in spindle-near.in1
+net spindle-cmd spindle.0.speed-out => spindle-ramp.in spindle-near.in1 sampler.0.pin.4
 net spindle-goal spindle-ramp.out => spindle-slip.in
 net spindle-rpm spindle-slip.out => spindle-rps.in spindle-near.in2
 # in1 stays 0: the measured speed when its signal is lost
 net spindle-true spindle-rps.out => spindle-lost.in0 sampler.0.pin.3
 net spindle-measured spindle-lost.out => spindle.0.speed-in sampler.0.pin.2
 net spindle-at-speed spindle-near.out => spindle.0.at-speed
-net line motion.program-line => sampler.0.pin.4
+net line motion.program-line => sampler.0.pin.5
 setp sampler.0.enable 0

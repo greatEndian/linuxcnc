@@ -1,0 +1,16 @@
+(two cuts at different diameters: on the way between them the spindle goes to the speed of the next one at once)
+G21 G18 G90 G40 G49 G8
+G64 P0.01
+G0 X24 Z2
+G96 D4000 S150 M3
+G95 F0.4
+G0 X20
+G1 Z-10
+G0 X22
+G0 Z2
+G0 X8
+G1 Z-3
+G0 X24
+G94 F200
+M5
+M2

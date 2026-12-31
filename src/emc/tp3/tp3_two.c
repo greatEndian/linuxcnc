@@ -342,6 +342,7 @@ int tpRunCycle(TP_STRUCT *tp, long period)
         status->requested_vel = req;
         status->distance_to_go = dist;
         status->dtg = dtg;
+        status->css_ahead = 0.0;                /* LinuxCNC's own planner drives: the spindle follows X, as in LinuxCNC */
         status->current_dir = dir;
         rc = stk_tpRunCycle(&stk, period);
         tp->reverse_run = stk.reverse_run;      /* motion looks at these two itself */

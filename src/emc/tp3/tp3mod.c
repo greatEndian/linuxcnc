@@ -917,6 +917,7 @@ int tpClear(TP_STRUCT * const tp)
         mot_status->requested_vel = 0.0;
         mot_status->distance_to_go = 0.0;
         ZERO_EMC_POSE(mot_status->dtg);
+        mot_status->css_ahead = 0.0;
         mot_status->motionFlag |= EMCMOT_MOTION_INPOS_BIT;
         mot_status->plannerFault = 0;   /* one that motion has not seen yet goes with the queue */
     }
@@ -1284,6 +1285,22 @@ static double shown_share(tpn_vec const *d, int grp)
     return grp == 0 && q[1] + q[2] == 0.0 ? 1.0 : sqrt(q[grp]);
 }
 
+/* CONSTANT SURFACE SPEED. Motion works out the speed of the spindle from where X is. On a rapid move that is late: the spindle gets its last value only when the tool arrives, and the cut waits for it. So motion is told where the
+ * rapid moves lead that follow one another from move i on: how far X still is from there, 0 when move i is another one. At most RAPIDS_SEEN moves are looked at in a cycle; what is not queued yet counts as soon as it is there.
+ * Without G96 nobody asks for it */
+enum { RAPIDS_SEEN = 8 };
+static double rapids_lead(uint64_t i, double x)
+{
+    double to = x;
+    int n;
+
+    for (n = 0; mot_status->spindle_status[n].css_factor == 0.0; )
+        if (++n >= mot_config->numSpindles) return 0.0;
+    for (n = 0; n < RAPIDS_SEEN && i < iseq_next && seg_of(i)->canon_type == EMC_MOTION_TYPE_TRAVERSE; n++, i++)
+        to = seg_of(i)->end.tran.x;
+    return to - x;
+}
+
 static void update_status(TP_STRUCT * const tp, tpn_vec const *d1, int have_piece, double s1)
 {
     uint64_t depth = iseq_next - iseq_done + again.more;
@@ -1319,6 +1336,7 @@ static void update_status(TP_STRUCT * const tp, tpn_vec const *d1, int have_piec
         mot_status->requested_vel = 0.0;
         mot_status->distance_to_go = 0.0;
         ZERO_EMC_POSE(mot_status->dtg);
+        mot_status->css_ahead = 0.0;
         mot_status->current_dir.x = mot_status->current_dir.y = mot_status->current_dir.z = 0.0;
         mot_status->spindleSync = 0;
         return;
@@ -1337,6 +1355,7 @@ static void update_status(TP_STRUCT * const tp, tpn_vec const *d1, int have_piec
     }
     mot_status->distance_to_go *= share;
     emcPoseSub(&sg->end, &tp->currentPos, &mot_status->dtg);
+    mot_status->css_ahead = tp->reverse_run == TC_DIR_REVERSE ? 0.0 : rapids_lead(current_iseq(), tp->currentPos.tran.x);
     double m = sqrt(d1->v[0] * d1->v[0] + d1->v[1] * d1->v[1] + d1->v[2] * d1->v[2]);
     if (tp->reverse_run == TC_DIR_REVERSE) {
         m = -m;

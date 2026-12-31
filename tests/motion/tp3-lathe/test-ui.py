@@ -14,8 +14,8 @@ import time
 here = os.path.dirname(os.path.abspath(__file__))
 ini = linuxcnc.ini(os.environ["INI_FILE_NAME"])
 T = 0.001                               # the servo period
-CUT = 8                                 # the line of the cut in both programs
-X, Z, MEASURED, TRUE, LINE = range(5)   # the columns of a sample, both speeds in rev/s
+CUT = 8                                 # the line of the first cut in every program
+X, Z, MEASURED, TRUE, COMMANDED, LINE = range(6)    # the columns of a sample: two speeds in rev/s, the commanded one in rev/min
 
 h = hal.component("python-ui")
 sampler = hal.stream(h, hal.sampler_base, ini.find("TEST", "SAMPLE"))
@@ -128,12 +128,25 @@ def part_c():
     check(max(r[-1] for r in cut[lost[0] + 200:lost[-1]]) == 0.0, "the tool does not stand")
 
 
+def part_d():
+    """from one diameter to another one: with the first rapid move the spindle gets the speed of the next cut, not the one of where X is"""
+    run("two-cuts.ngc")
+    way = [r for r in samples if CUT < r[LINE] < CUT + 4]
+    check(len(way) > 100, "the way between the cuts was not seen")
+    check(max(r[X] for r in way) > 21.0, "the tool does not go out")
+    wanted = 150000.0 / (2.0 * math.pi * 8.0)
+    off = max((r[COMMANDED] / wanted - 1.0 for r in way[10:]), key=abs)
+    check(abs(off) < 0.01, "on the way the commanded speed is %+.1f %% off that of the next cut" % (100.0 * off))
+    cut = [r for r in samples if r[LINE] == CUT][5:-5]      # the number of the line comes a cycle behind the speed
+    check(max(abs(r[COMMANDED] * 2.0 * math.pi * r[X] / 150000.0 - 1.0) for r in cut) < 0.01, "in the cut the speed does not belong to X")
+
+
 c.state(linuxcnc.STATE_ESTOP_RESET)
 c.state(linuxcnc.STATE_ON)
 c.home(-1)
 c.wait_complete()
 l.wait_for_home([1, 1, 0, 0, 0, 0, 0, 0, 0])
-for name, part in (("a", part_a), ("b", part_b), ("c", part_c)):
+for name, part in (("a", part_a), ("b", part_b), ("c", part_c), ("d", part_d)):
     try:
         part()
         print("part %s: ok" % name)

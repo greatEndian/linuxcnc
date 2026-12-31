@@ -655,6 +655,11 @@ Suggestion: Split this in to an Error and a Status flag register..
     int plannerFault;   /* the planner stopped on a fault that only an abort
                            recovers from, and has told the operator why.  Set
                            by the planner, raised by the motion controller. */
+    double css_ahead;   /* constant surface speed on a rapid: how far X still is
+                           from the place where the rapids lead.  The spindle
+                           gets the speed of that place at once.  Set by the
+                           planner in every cycle; 0 = the speed belongs to the
+                           X of now, as in every other move */
     spindle_status_t spindle_status[EMCMOT_MAX_SPINDLES]; /* all spindle data */
 
 

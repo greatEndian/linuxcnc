@@ -2357,8 +2357,10 @@ static void output_to_hal(void)
     for (spindle_num = 0; spindle_num < emcmotConfig->numSpindles; spindle_num++){
         double speed;
 		if(emcmotStatus->spindle_status[spindle_num].css_factor) {
+			double ahead = emcmotStatus->motion_state == EMCMOT_MOTION_COORD
+								? emcmotStatus->css_ahead : 0.0;
 			double denom = fabs(emcmotStatus->spindle_status[spindle_num].xoffset
-								- emcmotStatus->carte_pos_cmd.tran.x);
+								- emcmotStatus->carte_pos_cmd.tran.x - ahead);
 			double maxpositive;
 			if(denom > 0) speed = emcmotStatus->spindle_status[spindle_num].css_factor / denom;
 			else speed = emcmotStatus->spindle_status[spindle_num].speed;
