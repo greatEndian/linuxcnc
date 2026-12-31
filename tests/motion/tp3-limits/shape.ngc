@@ -1,0 +1,22 @@
+(lines, a quarter, two full turns that go on from it without a corner, short lines; an output switches at each part)
+G21 G17 G90 G94 G40 G49
+G64 P0.05
+F3000
+M62 P0
+G1 X40
+M63 P0
+G1 Y20
+M62 P0
+G3 X20 Y40 I-20 J0
+M63 P0
+G3 X20 Y40 I0 J-10 P2
+M62 P0
+G91
+o100 repeat [50]
+  G1 X-0.2 Y0.05
+  G1 X-0.2 Y-0.05
+o100 endrepeat
+G90
+M63 P0
+G1 X0 Y0
+M2

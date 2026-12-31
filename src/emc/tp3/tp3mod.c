@@ -490,6 +490,7 @@ typedef struct {
     unsigned char grp;                  /* what its feed counts (feed_group) */
     char atspeed;
     double vel;                         /* programmed feed */
+    double fprog;                       /* its own F of the program (program_feed). The tag can be that of the move behind the corner (again_stand) */
     double vplan;                       /* the same along the way of the planner, over all axes: is it too slow to be planned? (feed0_rt_hold) */
     EmcPose end;
     syncdio_t syncdio;                  /* synced IO to apply when the move starts */
@@ -559,7 +560,7 @@ typedef struct { hal_sint_t joint_rows, joint_type, cycle_ns, exec_ns, pre_ns, x
                  hal_real_t joint_lim[3][KINS_SHOWN];             /* speed, acceleration, jerk of the joints the planner looks at */
                  hal_sint_t cycle_limit, cycles_over, cycle_longest;      /* cycle_limit */
                  hal_bool_t cycle_stops;
-                 hal_sint_t state, late_stops, aborts;          /* made with and without diag */
+                 hal_sint_t state, late_stops, aborts, again;   /* made with and without diag */
                  hal_real_t horizon, sync_err, stop_dist, travel_end,
                  stall_room,              /* room ahead (machine units) at the latest counted tick */
                  fb_hits; } tp3_pins;   /* fb_hits: tp3_work.fb_hits, the cumulative count */
@@ -771,6 +772,34 @@ static void publish_epoch(void)
     frame_close();                              /* after the last store of the frame (rt_epoch, section word, reset s, v) */
 }
 
+/* THE REST OF A PROGRAM IS CALCULATED AGAIN. A limit is lowered while moves run or wait: what is calculated for them rests on the higher one. The axes stop on the path, by the stop that is stored, as at a Stop; from
+ * there a new path begins under the limits of now, and the moves that are left go to the planner once more. LinuxCNC sends nothing again: both tables still have every one of them. Each move stays in its slot and only
+ * gets a number one round higher (+ TP3_INTAKE_SLOTS). What LinuxCNC sends meanwhile waits (tp3_two.c) */
+static struct {
+    int on;                             /* 1 the axes stop, 2 they stand, and the moves go over */
+    int last;                           /* LinuxCNC had said that no more moves come for now (tpEndOfPath) */
+    int told;                           /* the message for this standstill is out */
+    int fresh;                          /* the next one is the first of all: it begins where the axes stand */
+    int pending;                        /* a fault was on its way in the cycle before the standstill */
+    uint64_t more;                      /* so many moves lie behind iseq_next in both tables and still have to go over */
+    uint64_t front;                     /* the axes are in the rounding in front of this move, before its middle; 0 = they are not */
+    uint32_t faults;                    /* ex.faults when it began */
+    uint32_t stops, less;               /* the stops of X3 counted before it, and those that were no Stop of the operator */
+    rtapi_u32 n;                        /* so often */
+    EmcPose goal;                       /* where the last one ends */
+    tp3_intake first;                   /* the first one, from where the axes stand */
+    double vplan;
+    int grp;
+} again;
+static uint64_t run_of;                 /* the move that runs, and its way so far: how many turns of an arc are behind it */
+static double run_way;
+static void again_stand(TP_STRUCT * const tp);
+static void again_hand(TP_STRUCT * const tp);
+static void again_ends(TP_STRUCT * const tp, const char *why);
+static int limit_gone(void);
+static void again_drop(void) { again.on = 0; again.more = 0; }
+int tp3_again(void) { return again.on; }
+
 /* everything queued so far is gone (abort at rest, clear, set position) */
 static void forget_queue(TP_STRUCT * const tp)
 {
@@ -856,6 +885,7 @@ int tpClear(TP_STRUCT * const tp)
     }
     /* motion clears when it is disabled, possibly in motion: drop
      * everything now, the drives are off */
+    again_drop();
     if (segi) {
         new_epoch_now(tp);
     }
@@ -1045,7 +1075,8 @@ int tpSetPos(TP_STRUCT * tp, EmcPose const * const pos)
     x3s.held_land_rs = 0;
     /* motion sets the position at rest and with nothing queued (enable, mode switch, kinematics switch): the path starts over from here. Moves that wait all the same, in a Pause for
      * example, would be lost without a word: the program ends */
-    if (iseq_done < iseq_next) {
+    if (iseq_done < iseq_next || again.more > 0) {
+        again_drop();
         rtapi_print_msg(RTAPI_MSG_ERR, "tp3mod: the position was set anew while moves were running or waiting (a kinematics switch?): the axes stop and the program ends\n");
         mot_status->plannerFault = 1;
     }
@@ -1196,7 +1227,7 @@ static double shown_share(tpn_vec const *d, int grp)
 
 static void update_status(TP_STRUCT * const tp, tpn_vec const *d1, int have_piece, double s1)
 {
-    uint64_t depth = iseq_next - iseq_done;
+    uint64_t depth = iseq_next - iseq_done + again.more;
     double const share = have_piece && depth > 0 ? shown_share(d1, seg_of(current_iseq())->grp) : 1.0;
     int at_rest = ex.x.v == 0.0 && ex.x.a == 0.0 && !ex.land_active;
     tp->depth = (int)depth;
@@ -2325,6 +2356,9 @@ int tpRunCycle(TP_STRUCT * tp, long period)
             cfg_pending = 0;
             cfg_reported = 0;
         } else if (idle) {
+            if (again.more > 0 && limit_gone()) {
+                again_ends(tp, "a limit is 0 now");
+            }
             cfg_take();
             rtapi_print_msg(RTAPI_MSG_INFO, "tp3mod: configuration epoch %d: the requested limits are in effect\n",
                             cfg_epoch);
@@ -2335,10 +2369,25 @@ int tpRunCycle(TP_STRUCT * tp, long period)
                 rtapi_print_msg(RTAPI_MSG_WARN, "tp3mod: higher limits count as soon as the machine stands and no move "
                                 "waits; until then the motion keeps the limits it was planned with\n");
             }
-        } else {
-            if (cfg_pending != 2) {             /* also when a raised limit still waits */
-                cfg_pending = 2;
-                cfg_reported = 1;
+        } else if (cfg_pending != 2 && !(x3_drive && (pos_synced || tap.state != TP3_TAP_IDLE))) {      /* also when a raised limit still waits. A thread and a tap run to their end first */
+            cfg_pending = 2;
+            cfg_reported = 1;
+            if (again.on == 1) {
+                /* the axes stop already: the lowest one counts, it is read when they stand */
+            } else if (x3_drive && iseq_done < iseq_next && !tp->aborting && tp->reverse_run != TC_DIR_REVERSE && ex.st != TP3_FAULT && !ex.fault_pending && !drv_fault_level && !pose_held) {
+                if (!again.on) {                /* else the moves of the last change are still going over: it begins anew, with all that are left */
+                    again.last = atomic_load_explicit(&segi->end_iseq, memory_order_relaxed) == iseq_next;
+                }
+                again.on = 1;
+                again.faults = ex.faults;
+                again.stops = x3s.cnt[TP3_X3_C_TRIG_ABORT];
+                tp->aborting = 1;
+                if (!again.told) {
+                    again.told = 1;
+                    rtapi_print_msg(RTAPI_MSG_WARN, "tp3mod: a limit was lowered while moves were running or waiting. The axes stop on the path; "
+                                    "what is left is calculated again with the new limit, then the program goes on\n");
+                }
+            } else {
                 tp->aborting = 1;
                 mot_status->plannerFault = 1;   /* the queue goes with this stop: the program ends too, else its next line would start from here */
                 rtapi_print_msg(RTAPI_MSG_ERR, "tp3mod: a limit was lowered while moves were running or waiting. "
@@ -2350,13 +2399,22 @@ int tpRunCycle(TP_STRUCT * tp, long period)
     if (kins_state == KINS_OK && mot_status && kins_type != mot_status->switchkins_type && !kins_stopping) {
         kins_stopping = 1;
         tp->aborting = 1;
-        if (iseq_done < iseq_next) mot_status->plannerFault = 1;        /* as for a lowered limit */
+        if (iseq_done < iseq_next || again.more > 0) mot_status->plannerFault = 1;      /* what is left means another path now */
+        again_drop();
         rtapi_print_msg(RTAPI_MSG_ERR, "tp3mod: the kinematics type changed (%d to %d) while moves were "
                         "running or waiting: the axes stop and the program ends\n", kins_type,
                         mot_status->switchkins_type);
     }
     if (ex.st == TP3_FAULT && ex.fault_why == TP3_FW_HEARTBEAT && iseq_next == iseq_epoch0 && ex.hb_age == 0) {
         tp->aborting = 1;       /* the planner beats again and nothing was queued: the fault has no cause left and ends as by Stop, else the next program would stand (tpIsDone) */
+    }
+    if (again.on == 2) {
+        again_hand(tp);                         /* behind the look at the limits: a move never goes over with one that is out of date */
+    }
+    again.pending = ex.fault_pending;
+    if (again.on == 1) {                        /* where the axes come to stand: when they do, the pieces of the path are gone. The executor counts a rounding to the move behind the corner, from its first point on */
+        const tp3_xpiece *rq = tp3_exec_piece_at(&ex, ex.x.s);
+        again.front = rq && rq->corner && ex.x.s < 0.5 * (rq->s0 + rq->s1) ? rq->p.iseq : 0u;
     }
     in.pause = tp->pausing;
     in.abort = tp->aborting;
@@ -2811,11 +2869,16 @@ int tpRunCycle(TP_STRUCT * tp, long period)
             tpnVecFromPose(&pose, &tp->currentPos);
             refused = !memcmp(&pose, &refusal.pose, sizeof pose);
         }
-        if (iseq_done < iseq_next || tp->synchronized == TC_SYNC_POSITION) {
-            tp->synchronized = TC_SYNC_NONE;    /* as in stock: a stop with moves in the queue ends every synchronization, canon sends G95 again with the next F. A thread ends in any case: the mark for its end went with the queue */
+        if (again.on == 1) {
+            refusal.state = REF_NONE;
+            again_stand(tp);                    /* the path is gone, the program is not */
+        } else {
+            if (iseq_done < iseq_next || tp->synchronized == TC_SYNC_POSITION) {
+                tp->synchronized = TC_SYNC_NONE;        /* as in stock: a stop with moves in the queue ends every synchronization, canon sends G95 again with the next F. A thread ends in any case: the mark for its end went with the queue */
+            }
+            refusal.state = refused && refusal.receipt_eligible ? REF_COMPLETED : REF_NONE;
+            forget_queue(tp);
         }
-        refusal.state = refused && refusal.receipt_eligible ? REF_COMPLETED : REF_NONE;
-        forget_queue(tp);
     }
     int tap_st = tap.state;             /* for the pins: this tick's tap state, before it is handed back */
     if (tap.state == TP3_TAP_DONE && tp3_exec_skip_tap(&ex)) {
@@ -2832,6 +2895,14 @@ int tpRunCycle(TP_STRUCT * tp, long period)
             iseq_done = at;
             ex.seg_done_next = at;
         }
+    }
+    if (iseq_done != run_of) {
+        run_of = iseq_done;
+        run_way = 0.0;
+    }
+    if (ex.x.v != 0.0) {
+        run_way += ex.x.v * ex.T;
+        if (!again.on) again.told = 0;
     }
     if (ex.fault_pending && !pending_warned && ex.st != TP3_FAULT) {
         /* C7 (E6-09): never silent while the committed motion is finished (an operator may pause before the FAULT) */
@@ -2870,7 +2941,7 @@ int tpRunCycle(TP_STRUCT * tp, long period)
         }
         /* S15: motion aborts, task aborts the program -- only for an epoch that had moves: after that abort a worker that
          * is still dead faults again at once, and with nothing queued that must not abort again (an endless loop) */
-        if (iseq_next > iseq_epoch0) {
+        if (iseq_next > iseq_epoch0 || again.more > 0) {
             mot_status->plannerFault = (int)ex.fault_why > 0 ? (int)ex.fault_why : 1;
         }
         fault_reported = 1;
@@ -2931,7 +3002,8 @@ int tpRunCycle(TP_STRUCT * tp, long period)
         TP3_PIN_SET(pins->state, (rtapi_s32)(left || ex.st != TP3_HOLDING ? tp3_exec_shown_state(&ex) : TP3_IDLE));
         TP3_PIN_SET(pins->waiting_planner, (rtapi_s32)waiting);
         TP3_PIN_SET(pins->late_stops, (rtapi_s32)x2s.cnt[TP3_X2_C_LATE_EVENTS]);
-        TP3_PIN_SET(pins->aborts, (rtapi_s32)x3s.cnt[TP3_X3_C_TRIG_ABORT]);
+        TP3_PIN_SET(pins->aborts, (rtapi_s32)((again.on == 1 ? again.stops : x3s.cnt[TP3_X3_C_TRIG_ABORT]) - again.less));    /* those of the operator and of LinuxCNC only */
+        TP3_PIN_SET(pins->again, (rtapi_s32)again.n);
         TP3_PIN_SET(pins->faults, (rtapi_s32)ex.faults);
         TP3_PIN_SET(pins->fault_why, (rtapi_s32)ex.fault_why);
         TP3_PIN_SET(pins->sync_err, ex.sync_err);                               /* T12: RT's own sync error */
@@ -3067,6 +3139,7 @@ int tpAbort(TP_STRUCT * tp)
     if (!tp) {
         return -1;
     }
+    again_drop();                       /* a Stop: what was to go on ends here */
     /* the executor brakes with the verified stop law and discards the
      * queue once at rest (tpRunCycle) */
     if (refusal.state == REF_RETURNED && refusal.owner == tp &&
@@ -3279,6 +3352,320 @@ static double program_feed(int canon_motion_type, struct state_tag_t const *tag)
     return canon_motion_type != EMC_MOTION_TYPE_TRAVERSE && (tag->packed_flags & (1UL << GM_FLAG_FEED_UPM)) && f > 0.0 && f < 1e9 ? f : -1.0;
 }
 
+/* the hash of a record: every word in front of it */
+static uint64_t intake_hash(tp3_intake const *r)
+{
+    uint64_t h = TP3_X1_FNV0, u;
+    unsigned k;
+    for (k = 0; k < TP3_INTAKE_HW; k++) {
+        memcpy(&u, (const char *)r + 8u * k, sizeof u);
+        h = tp3_x1_hash_word(h, u);
+    }
+    return h;
+}
+
+/* the kinematics and the joints under the limits in force, looked at once for each set of limits; 0 = nobody can drive here (kins_state says why) */
+static int kins_fit(void)
+{
+    if (kins_state == KINS_UNCHECKED || (mot_status && kins_type != mot_status->switchkins_type)) {
+        kins_state = kins_check();
+        kins_type = mot_status ? mot_status->switchkins_type : -2;
+        kins_stopping = 0;
+        kins_show();                    /* before the move goes to the planner */
+    }
+    return kins_state == KINS_OK;
+}
+
+/* the top speed of a move of a thread, as the planner forms it (move_limits): the limit of the path from canon and that of every axis */
+static double thread_top(tpn_geom const *g, double ini_maxvel, tpn_axlim const *ax)
+{
+    double top = ini_maxvel > 0.0 ? ini_maxvel : TPN_BIG;
+    int i;
+    for (i = 0; i < TPN_NAX && g->type == TPN_LINE; i++) {
+        if (fabs(g->g.v[i]) * top > ax->vel[i]) top = ax->vel[i] / fabs(g->g.v[i]);
+    }
+    return top;
+}
+
+/* ---- the rest of a program is calculated again (struct again) ---- */
+
+/* how far a and b are apart in the three axes from k on */
+static double apart(tpn_vec const *a, tpn_vec const *b, int k)
+{
+    double const x = a->v[k] - b->v[k], y = a->v[k + 1] - b->v[k + 1], z = a->v[k + 2] - b->v[k + 2];
+    return sqrt(x * x + y * y + z * z);
+}
+
+/* the program lets the axes round the end of this move, within a distance (G64 P) */
+static int rounds(tp3_intake const *r)
+{
+    return r->kind != TP3_IN_TAP && !r->sync && (r->term_cond == TC_TERM_COND_PARABOLIC || r->term_cond == TC_TERM_COND_TANGENT) && r->tolerance > 0.0;
+}
+
+/* The place on an arc beside which c lies: the angle from the start on. One turn more or less is the same place, on a circle exactly, on a spiral nearly: only the way that was driven (within half a turn) tells which one it is */
+static double arc_angle(tpn_geom const *g, tpn_vec const *c, double way)
+{
+    double const x = c->v[0] - g->center.x, y = c->v[1] - g->center.y, z = c->v[2] - g->center.z;
+    double const a = atan2(x * g->rPerp.x + y * g->rPerp.y + z * g->rPerp.z, x * g->rTan.x + y * g->rTan.y + z * g->rTan.z);     /* both are as long as the radius */
+    return a + PM_2_PI * floor((g->angle * fmin(way / g->L, 1.0) - a) / PM_2_PI + 0.5);
+}
+
+/* The move with the number i from the place at. There the axes stand: on it, or beside it inside its tolerance (in a rounding, in a curve over short lines). Its rest goes into again.first. Returns the way that is left; 0 = none,
+ * below 0 = it cannot be told */
+static double again_start(uint64_t i, EmcPose const *at)
+{
+    tp3_intake *r = &again.first;
+    tp3_seg const *sg = seg_of(i);
+    tpn_geom g, n;
+    tpn_vec c, p;
+    double off, way;
+    int more;
+    *r = segi->intake.slot[i % TP3_INTAKE_SLOTS];
+    if (r->iseq > i || (i - r->iseq) % TP3_INTAKE_SLOTS != 0u || r->rhash != intake_hash(r)) {
+        return -1.0;                    /* one that did not go over at the last change still has its older number */
+    }
+    again.grp = sg->grp;
+    again.vplan = sg->vplan;
+    if (r->kind == TP3_IN_TAP) {
+        r->start = *at;
+        return tpnLineInit(&n, at, &r->end) ? -1.0 : n.L;       /* a tap that has not begun yet */
+    }
+    tpnVecFromPose(&c, at);
+    if (r->kind == TP3_IN_ARC) {
+        double angle, left, turns;
+        if (tpnArcInit(&g, &r->start, &r->end, &r->center, &r->normal, r->turn)) return -1.0;
+        angle = arc_angle(&g, &c, i == run_of ? run_way : i < run_of ? g.L : 0.0);     /* one in front of the move that runs has all of its way behind it */
+        left = g.angle - angle;
+        tpnGeomEval(&g, fmin(fmax(angle, 0.0), g.angle) / g.angle * g.L, &p, 0, 0);
+        if (left <= 0.0 && g.radius * left * left > fmax(rounds(r) ? r->tolerance : 0.0, 1e-6)) return -1.0;
+        if (left > 0.0 && g.radius * (1.0 - cos(0.5 * fmin(left, PM_PI))) > 1e-7) {
+            int const back = r->turn < 0;                       /* the sign of turn is the direction */
+            r->turn = back ? -1 : 0;
+            if (tpnArcInit(&n, at, &r->end, &r->center, &r->normal, r->turn)) return -1.0;
+            turns = floor((left - n.angle) / PM_2_PI + 0.5);
+            if (!(turns >= 0.0 && turns < 1e6 && fabs(n.angle + turns * PM_2_PI - left) < 1e-3)) return -1.0;
+            r->turn = back ? -1 - (int)turns : (int)turns;
+            if (tpnArcInit(&n, at, &r->end, &r->center, &r->normal, r->turn)) return -1.0;
+        } else {                        /* as good as straight; or the axes stand beside its end, in the rounding there: onto the end, never once round */
+            r->kind = TP3_IN_LINE;
+            r->turn = 0;
+            memset(&r->center, 0, sizeof r->center);
+            memset(&r->normal, 0, sizeof r->normal);
+        }
+    } else {
+        double u = 0.0;
+        int k;
+        if (tpnLineInit(&g, &r->start, &r->end)) return -1.0;
+        for (k = 0; k < 3; k++) {       /* along the axes whose way is the length of the move: X Y Z, else U V W, else A B C */
+            int const j = k == 0 ? 0 : k == 1 ? 6 : 3;
+            if (g.g.v[j] * g.g.v[j] + g.g.v[j + 1] * g.g.v[j + 1] + g.g.v[j + 2] * g.g.v[j + 2] > 0.5) {
+                u = (c.v[j] - g.p0.v[j]) * g.g.v[j] + (c.v[j + 1] - g.p0.v[j + 1]) * g.g.v[j + 1] + (c.v[j + 2] - g.p0.v[j + 2]) * g.g.v[j + 2];
+                break;
+            }
+        }
+        tpnGeomEval(&g, fmin(fmax(u, 0.0), g.L), &p, 0, 0);
+    }
+    r->start = *at;
+    off = fmax(apart(&c, &p, 0), apart(&c, &p, 6));
+    if (r->kind == TP3_IN_LINE && tpnLineInit(&n, at, &r->end)) {
+        return 0.0;
+    }
+    if (rounds(r) && off > 2.0 * r->tolerance + 1e-6) {
+        return -1.0;                    /* far beside its way: from here it would be another path */
+    }
+    /* So far the axes stand beside the programmed way. Up to the end of this move that goes down to 0, and a rounding there takes half of the move at most: with what is left of the tolerance it stays inside. Nothing left: an exact stop */
+    if (rounds(r) && off > 1e-9) {
+        if (off < 0.9 * r->tolerance) r->tolerance -= off;
+        else r->term_cond = TC_TERM_COND_STOP;
+    }
+    off = apart(&c, &p, 3);
+    if (r->ang_tolerance > 0.0 && off > 1e-9) {
+        if (off < 0.9 * r->ang_tolerance) r->ang_tolerance -= off;
+        else r->term_cond = TC_TERM_COND_STOP;
+    }
+    again.grp = feed_group(r->kind, &r->start, &r->end, &more, &way);
+    again.vplan = sg->vel * way;
+    if (!r->sync) r->fword = more ? sg->fprog : 0.0;
+    return n.L;
+}
+
+/* does a move still have to wait for the spindle or to switch outputs before it begins? */
+static int again_owes(uint64_t i) { return i >= iseq_started && (seg_of(i)->atspeed || seg_of(i)->syncdio.anychanged); }
+
+/* May the first move be left out? Its end, and all of the way that is left to it, lie inside its own tolerance: a way there and round a sharp corner would be a hop beside the path. Never one that still owes something: it is driven, however short it is */
+static int again_near(uint64_t i, uint64_t end, double left, EmcPose const *at)
+{
+    tp3_intake const *r = &segi->intake.slot[i % TP3_INTAKE_SLOTS], *next = &segi->intake.slot[(i + 1u) % TP3_INTAKE_SLOTS];
+    tpn_vec c, e;
+    if (i + 1u >= end || again_owes(i) || !rounds(r) || next->kind == TP3_IN_TAP || next->sync || next->atspeed ||
+        (r->canon_type == EMC_MOTION_TYPE_TRAVERSE) != (next->canon_type == EMC_MOTION_TYPE_TRAVERSE)) return 0;      /* there the axes stop at the corner itself */
+    if (r->kind == TP3_IN_ARC && left > r->tolerance) return 0;                 /* the end of a full circle is where it began */
+    tpnVecFromPose(&c, at);
+    tpnVecFromPose(&e, &r->end);
+    return apart(&c, &e, 0) <= r->tolerance && apart(&c, &e, 6) <= r->tolerance && apart(&c, &e, 3) <= (r->ang_tolerance > 0.0 ? r->ang_tolerance : 1e-9);
+}
+
+/* A limit of 0 counts as none (tp3_axis_limits). An axis or a joint that had one must not lose it this way */
+static int limit_gone(void)
+{
+    int i;
+    for (i = 0; i < TPN_NAX; i++) {
+        if ((eff_v[i] > 0.0 && !(axis_vel(i) > 0.0)) || (eff_a[i] > 0.0 && !(axis_acc(i) > 0.0))) return 1;
+    }
+    for (i = 0; i < kins_n; i++) {
+        int const k = kins_map[i];
+        if ((eff_v[k] > 0.0 && !(joint_vel(i) > 0.0)) || (eff_a[k] > 0.0 && !(joint_acc(i) > 0.0))) return 1;
+    }
+    for (i = 0; i < kins_rows; i++) {
+        if ((row_lim[0][i] > 0.0 && !(joint_vel(i) > 0.0)) || (row_lim[1][i] > 0.0 && !(joint_acc(i) > 0.0))) return 1;
+    }
+    return 0;
+}
+
+/* it cannot go on: the program ends, as it always did before */
+static void again_ends(TP_STRUCT * const tp, const char *why)
+{
+    again_drop();
+    tp->aborting = 1;                   /* what is over there already is not driven */
+    mot_status->plannerFault = 1;
+    rtapi_print_msg(RTAPI_MSG_ERR, "tp3mod: a limit was lowered, and the program cannot go on from here (%s): it ends; the new limit counts from now on\n", why);
+}
+
+/* the axes stand, the executor has thrown the old path away: a new one begins here, under the limits of now */
+static void again_stand(TP_STRUCT * const tp)
+{
+    int const pausing = tp->pausing;
+    uint64_t const end = iseq_next + again.more;
+    uint64_t from = ex.seg_done_next < iseq_next ? ex.seg_done_next : iseq_next, i;
+    const char *why = 0;
+    if (from < iseq_done) from = iseq_done;
+    again.less += x3s.cnt[TP3_X3_C_TRIG_ABORT] - again.stops;
+    if (ex.faults != again.faults || again.pending || pose_held) {
+        why = "a fault on the way to the standstill";
+    } else if (iseq_started < from) {
+        why = "outputs of moves that are over have not switched yet";
+    } else if (limit_gone()) {
+        why = "a limit is 0 now";
+    } else if (from < end) {
+        uint64_t const behind = again.front == from && end - from < TP3_INTAKE_SLOTS - 1u ? from : 0u;
+        double left;
+        if (behind) from--;             /* in a rounding, before its middle: the move in front of the corner is the first one, up to the corner */
+        left = again_start(from, &tp->currentPos);
+        if (left == 0.0 && again_owes(from)) left = -1.0;       /* no way is left to it and nothing to begin with */
+        if (left == 0.0 || (left > 0.0 && again_near(from, end, left, &tp->currentPos))) {
+            double const next = from + 1u < end ? again_start(from + 1u, &tp->currentPos) : left == 0.0 ? 1.0 : 0.0;     /* the last one of all may be over */
+            if (next > 0.0) {
+                from++;
+                left = next;
+            } else {
+                left = left == 0.0 ? -1.0 : again_start(from, &tp->currentPos);
+            }
+        }
+        if (!(left > 0.0)) why = "what is left of a move cannot be told";
+        if (behind && from + 1u == behind) {
+            seg_of(from)->id = seg_of(behind)->id;              /* shown is the move behind the corner already, and so it stays: no line comes back */
+            seg_of(from)->tag = seg_of(behind)->tag;
+        }
+        for (i = from; i < iseq_started && i < end; i++) {      /* their outputs have switched. BOUND: the moves the axes have entered, two of them */
+            seg_of(i)->syncdio.anychanged = 0;
+        }
+    }
+    if (!again.more) again.goal = tp->goalPos;
+    again_drop();
+    if (!why && from < end) {
+        again.on = 2;
+        again.fresh = 1;
+        again.more = end - from;
+        iseq_next = from + TP3_INTAKE_SLOTS;
+    }
+    forget_queue(tp);                   /* the new path is known to planner and checker from here on */
+    if (why) {
+        again_ends(tp, why);
+        return;
+    }
+    tp->pausing = pausing;
+    if (again.on == 2) {
+        /* behind the new path, never before it: whoever sees this number sees the new path, too. From here on the old numbers are out of the range that may be read, so their slots may be written */
+        atomic_store_explicit(&segi->intake.prod, iseq_next, memory_order_release);
+        cfg_take();
+        again_hand(tp);
+    }
+}
+
+/* the next move goes over: the same slot in both tables, a new number, the limits of now */
+static int again_one(TP_STRUCT * const tp)
+{
+    uint64_t const old = iseq_next - TP3_INTAKE_SLOTS;
+    tp3_intake *slot = &segi->intake.slot[iseq_next % TP3_INTAKE_SLOTS];
+    tp3_seg *sg = seg_of(iseq_next);
+    tp3_intake r;
+    int i;
+    if (again.fresh) {
+        again.fresh = 0;
+        r = again.first;
+        sg->kind = r.kind;
+        sg->grp = again.grp;
+        sg->vplan = again.vplan;
+    } else {
+        r = *slot;
+        if (r.iseq > old || (old - r.iseq) % TP3_INTAKE_SLOTS != 0u || r.rhash != intake_hash(&r)) return -1;
+    }
+    if (memcmp(&r.start, &tp->goalPos, sizeof r.start) != 0) return -1;         /* every move begins where the one before it ends */
+    r.iseq = iseq_next;
+    r.epoch = ex.epoch;
+    r.cfg_id = (uint64_t)cfg_epoch;
+    r.ini_maxjerk = lower_jerk(r.ini_maxjerk, eff_path_j);
+    for (i = 0; i < TPN_NAX; i++) {
+        r.ax_vel[i] = eff_v[i];
+        r.ax_acc[i] = eff_a[i];
+        r.ax_jerk[i] = eff_j[i];
+    }
+    r.rhash = intake_hash(&r);
+    *slot = r;
+    atomic_store_explicit(&segi->intake.prod, iseq_next + 1u, memory_order_release);
+    tp3_axis_limits(eff_v, eff_a, eff_j, r.planner_type, tp->cycleTime, &sg->ax);
+    if (sg->sync == TC_SYNC_POSITION) {
+        tpn_geom g;
+        if (tpnLineInit(&g, &r.start, &r.end) == 0) sg->vmax = thread_top(&g, r.ini_maxvel, &sg->ax);
+    }
+    if (r.kind != TP3_IN_TAP) tp->goalPos = r.end;          /* behind a rigid tap the tool stands where it began (tpAddRigidTap) */
+    tp->done = 0;
+    cfg_path = cfg_epoch;
+    iseq_next++;
+    again.more--;
+    return 0;
+}
+
+/* a small portion in every cycle: one move in 125 us, four at most. BOUND: 4 records of 69 words, and what kins_fit looks at once for a set of limits */
+static void again_hand(TP_STRUCT * const tp)
+{
+    int n = tp->cycleTime < 0.2e-3 ? 1 : tp->cycleTime < 0.4e-3 ? 2 : 4;
+    if (kins_type != mot_status->switchkins_type) {
+        again_ends(tp, "the kinematics were switched");
+        return;
+    }
+    if (!kins_fit()) {
+        again_ends(tp, kins_text(kins_state));
+        return;
+    }
+    for (; n > 0 && again.more > 0; n--) {
+        if (iseq_next - atomic_load_explicit(&segi->intake.cons, memory_order_acquire) >= TP3_INTAKE_SLOTS) {
+            return;                     /* the planner still has the old one of this slot; it lets go of it when it sees the new path */
+        }
+        if (again_one(tp) != 0) {
+            again_ends(tp, "a move that waits is damaged");
+            return;
+        }
+    }
+    if (!again.more) {
+        again.on = 0;
+        again.n++;
+        if (again.last) {
+            atomic_store_explicit(&segi->end_iseq, iseq_next, memory_order_release);
+        }
+    }
+}
+
 /* one move into the intake ring and the segment table (O(1), no planning) */
 static int queue_move(TP_STRUCT * const tp, int kind, EmcPose const *end, PmCartesian const *center,
         PmCartesian const *normal, int turn, int canon_motion_type, double vel, double ini_maxvel,
@@ -3316,13 +3703,7 @@ static int queue_move(TP_STRUCT * const tp, int kind, EmcPose const *end, PmCart
         period_report();
         return TP_ERR_FAIL;
     }
-    if (kins_state == KINS_UNCHECKED || (mot_status && kins_type != mot_status->switchkins_type)) {
-        kins_state = kins_check();
-        kins_type = mot_status ? mot_status->switchkins_type : -2;
-        kins_stopping = 0;
-        kins_show();                    /* before the move goes to the planner */
-    }
-    if (kins_state != KINS_OK) {
+    if (!kins_fit()) {
         rtapi_print_msg(RTAPI_MSG_ERR, "tp3mod: move refused: %s (joint %d, axis %d)\n", kins_text(kins_state), kins_joint, kins_axis);
         return TP_ERR_FAIL;
     }
@@ -3429,20 +3810,13 @@ static int queue_move(TP_STRUCT * const tp, int kind, EmcPose const *end, PmCart
         r->ang_tolerance = tp->angular_tolerance;
     }
     r->cfg_id = (uint64_t)cfg_epoch;            /* S0 (2a fix 11): the record names its configuration epoch and carries RT's hash (~75 words, once per move) */
-    {
-        uint64_t h = TP3_X1_FNV0, u;
-        unsigned k;
-        for (k = 0; k < TP3_INTAKE_HW; k++) {
-            memcpy(&u, (const char *)r + 8u * k, sizeof u);
-            h = tp3_x1_hash_word(h, u);
-        }
-        r->rhash = h;
-    }
+    r->rhash = intake_hash(r);
     atomic_store_explicit(&segi->intake.prod, p + 1, memory_order_release);
 
     tp3_seg *sg = seg_of(iseq_next);
     sg->id = tp->nextId;
     sg->tag = tag;
+    sg->fprog = program_feed(canon_motion_type, &tag);
     sg->canon_type = canon_motion_type;
     sg->enables = enables;
     sg->grp = grp;
@@ -3458,11 +3832,8 @@ static int queue_move(TP_STRUCT * const tp, int kind, EmcPose const *end, PmCart
     sg->kind = kind;
     sg->tap_scale = tscale;
     tp3_axis_limits(eff_v, eff_a, eff_j, mot_status->planner_type, tp->cycleTime, &sg->ax);   /* C4 */
-    if (row_sync == TC_SYNC_POSITION) {         /* as the planner forms it (move_limits): the limit of the path from canon and that of every axis */
-        sg->vmax = ini_maxvel > 0.0 ? ini_maxvel : TPN_BIG;
-        for (i = 0; i < TPN_NAX && g.type == TPN_LINE; i++) {
-            if (fabs(g.g.v[i]) * sg->vmax > sg->ax.vel[i]) sg->vmax = sg->ax.vel[i] / fabs(g.g.v[i]);
-        }
+    if (row_sync == TC_SYNC_POSITION) {
+        sg->vmax = thread_top(&g, ini_maxvel, &sg->ax);
     }
     if (tp->syncdio.anychanged) {
         sg->syncdio = tp->syncdio;
@@ -3523,7 +3894,7 @@ int tpGetGoalPos(TP_STRUCT const * const tp, EmcPose * const pos)
     if (!tp || !pos) {
         return TP_ERR_FAIL;
     }
-    *pos = tp->goalPos;
+    *pos = again.more > 0 ? again.goal : tp->goalPos;
     return TP_ERR_OK;
 }
 
@@ -3674,8 +4045,8 @@ int tcqFull(TC_QUEUE_STRUCT const * const tcq)
     if (!segi) {
         return 1;
     }
-    if (reverse_active) {
-        return 1;                       /* no new moves while reversing (reverse_floor) */
+    if (reverse_active || again.on) {
+        return 1;                       /* no new moves while reversing (reverse_floor), and none while the rest goes over once more */
     }
     uint64_t p = atomic_load_explicit(&segi->intake.prod, memory_order_relaxed);
     uint64_t c = atomic_load_explicit(&segi->intake.cons, memory_order_acquire);
@@ -3771,6 +4142,7 @@ int rtapi_app_main(void)
             || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->state, 0, "tp3mod.state")
             || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->late_stops, 0, "tp3mod.late-stops")
             || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->aborts, 0, "tp3mod.aborts")
+            || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->again, 0, "tp3mod.calculated-again")
             || (diag && (hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->pre_ns, 0, "tp3mod.pre-ns")
                     || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->xblock_ns, 0, "tp3mod.xblock-ns")
                     || hal_pin_new_si32(tp3mod_id, HAL_OUT, &pins->x1_ns, 0, "tp3mod.x1-ns")

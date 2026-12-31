@@ -40,6 +40,7 @@ TWO(tpSetVlimit); TWO(tpSetVmax);
 extern __typeof__(tpMotKinematics) own_tpMotKinematics;
 extern __typeof__(tpEndOfPath) own_tpEndOfPath;
 int tp3_program_over(void);             /* tp3mod.c: a fault has ended the program, Task has not heard of it yet */
+int tp3_again(void);                    /* tp3mod.c: a limit was lowered, the axes stop and what is left is calculated again: until then everything new waits here */
 extern __typeof__(tpAddJointLine) stk_tpAddJointLine;
 extern __typeof__(tpGetJointPos) stk_tpGetJointPos;
 extern __typeof__(tpTakeJointEnd) stk_tpTakeJointEnd;
@@ -137,13 +138,13 @@ static int give(TP_STRUCT * const tp, const call_t *c)
     return rc;
 }
 
-/* every call from motion comes here: on to the planner that drives, or to the others that wait. The first one that waits says that nothing more comes for the one that drives: it may finish its last move */
+/* every call from motion comes here: on to the planner that drives, or to the others that wait (for a change of the planner, or while the rest of the program is calculated again). The first one that waits says that nothing more comes for the one that drives: it may finish its last move */
 static int take(TP_STRUCT * const tp, const call_t *c)
 {
     if (is_move(c) && tp3_program_over()) {
         return -1;
     }
-    if (!waits() && (!is_move(c) || fits(c))) {
+    if (!waits() && !tp3_again() && (!is_move(c) || fits(c))) {
         return give(tp, c);
     }
     if (wb - wa == WAIT_N) {
@@ -152,7 +153,7 @@ static int take(TP_STRUCT * const tp, const call_t *c)
         return -1;
     }
     later[wb % WAIT_N] = *c;
-    if (wb++ == wa && who == OWN) {
+    if (wb++ == wa && who == OWN && !tp3_again()) {
         own_tpEndOfPath(tp);
     }
     return 0;
@@ -212,6 +213,9 @@ static void go_on(TP_STRUCT * const tp)
     int moves = 0, rc;
     if (is_move(c) && !fits(c)) {
         if (!DO(tpIsDone) || DO(tpQueueDepth) != 0) {
+            if (who == OWN) {
+                own_tpEndOfPath(tp);    /* again: what was said before the rest was calculated anew went with the old path */
+            }
             return;
         }
         change(tp, c->who);
@@ -344,7 +348,7 @@ int tpRunCycle(TP_STRUCT *tp, long period)
         tp->spindle.waiting_for_atspeed = stk.spindle.waiting_for_atspeed;
     }
     if (waits()) {
-        if (!status->plannerFault && !status->syncOverrunSpindle) {    /* a fault of this very cycle: motion calls tpAbort now, which drops what waits */
+        if (!status->plannerFault && !status->syncOverrunSpindle && !tp3_again()) {    /* a fault of this very cycle: motion calls tpAbort now, which drops what waits */
             go_on(tp);
         }
     } else if (DO(tpQueueDepth) == 0) {

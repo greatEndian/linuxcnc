@@ -37,7 +37,7 @@ import linuxcnc
 NAMES = ("tp3planner", "tp3chk")
 SESSION = "session.txt"
 GONE = "tp3: %s has ended. Please close LinuxCNC and start it again"
-COUNTS = ("faults", "cycles-over-limit", "cycle-longest-ns", "aborts", "cycle-limit-ns")     # pins of tp3mod; the last value stays when LinuxCNC is gone
+COUNTS = ("faults", "cycles-over-limit", "cycle-longest-ns", "aborts", "calculated-again", "cycle-limit-ns")     # pins of tp3mod; the last value stays when LinuxCNC is gone
 SETUPS = {1: "a broken rule stops the program", 2: "a broken rule or a realtime cycle over its limit stops the program", 3: "development: broken rules are only reported"}
 FAULTS = {1: "a piece of the path was refused", 2: "the planner stopped", 3: "no checked continuation of the motion", 4: "a value on the path is not a number", 5: "a position is not a number",
           6: "planner, checker or realtime ended the program", 7: "a realtime cycle took longer than its limit"}
@@ -353,6 +353,8 @@ class Program:
             self.event("LinuxCNC's own planner drives here: G64 R0 to R1, a probe move, a locking axis or a move in joint space", "guest")
         self.hear(lines)
         now = {p: value("tp3mod." + p, v) for p, v in self.last.items()}
+        if now["calculated-again"] > self.last["calculated-again"]:
+            self.event("a limit was lowered: the axes stopped on the path, what was left was calculated again with the new limit", "again")
         if now["faults"] > self.last["faults"]:
             for _ in range(5):          # the reason comes a cycle later than the count
                 why = value("tp3mod.fault-why")

@@ -1,0 +1,10 @@
+(the first line is shorter than its tolerance, and an output switches on with it and off with the next one)
+G21 G17 G90 G94 G40 G49
+G64 P0.05 Q0
+F3000
+M62 P0
+G1 X0.03
+M63 P0
+G1 X40
+G1 X0
+M2

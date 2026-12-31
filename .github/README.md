@@ -114,6 +114,7 @@ With `[TP3]AXIS_LIMITS = 1` (the default) every axis is used up to its own limit
 
 - **Feed, rapid and velocity sliders, `M52`:** they act inside the line that is running, without a stop. When you drag a slider, the newest value counts and the last one is never lost (`[TP3]OVERRIDE_PERIOD`).
 - **Pause, feed hold, 0 % and Stop:** the axes begin to stop within 26 ms (27 ms at a few servo periods), with limited jerk, and stay on the path.
+- **A limit is lowered** (HAL pins `ini.*`, for example by a PLC): the axes stop on the path, what is left is calculated again with the new limit, and the program goes on by itself, in our tests mostly after about 0.1 s. A thread or a rigid tap that runs is finished first.
 - **Outputs in step with the motion:** `M62`, `M63` and `M67`.
 - **After an error:** the next program starts, LinuxCNC need not be closed. The few exceptions are in the [known issues](../KNOWN-ISSUES-tp3.md).
 

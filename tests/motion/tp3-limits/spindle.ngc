@@ -1,0 +1,10 @@
+(the first line is shorter than its tolerance, and it waits for the spindle)
+G21 G17 G90 G94 G40 G49
+G64 P0.05 Q0
+F3000
+S1000 M3
+G1 X0.03
+G1 X40
+G1 X0
+M5
+M2
