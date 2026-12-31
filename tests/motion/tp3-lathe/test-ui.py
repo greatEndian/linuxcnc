@@ -149,12 +149,42 @@ def part_e():
     check(abs(off) < 0.05, "the chip is %+.1f %% off" % (100.0 * off))
 
 
+def gap():
+    """the measured speed is 0 for one servo cycle"""
+    hal.set_p("spindle-gap-once.in", "0")
+    time.sleep(0.01)
+    hal.set_p("spindle-gap-once.in", "1")
+
+
+def gaps(cut):
+    """the cycles of a cut in which the measured speed was 0 while the spindle turned"""
+    return [k for k, r in enumerate(cut) if r[MEASURED] == 0.0 and r[TRUE] > 1.0]
+
+
+def part_f():
+    """one servo cycle without a measured speed in a cut that stands alone: a spindle does not stop within a cycle, so the tool goes on"""
+    cut = run("turn.ngc", ((1.0, gap),))
+    lost = gaps(cut)
+    check(len(lost) == 1, "the measured speed was 0 in %d cycles, not in one" % len(lost))
+    slow = min(r[-1] / (0.1 * r[TRUE]) for r in cut)
+    check(slow > 0.97, "the tool goes down to %.0f %% of its speed" % (100.0 * slow))
+
+
+def part_g():
+    """the same in a contour"""
+    cut = run("contour.ngc", ((0.5, gap),), (CUT, CUT + 1, CUT + 2))
+    lost = gaps(cut)
+    check(len(lost) == 1, "the measured speed was 0 in %d cycles, not in one" % len(lost))
+    off = max((r[-1] / (0.2 * r[TRUE]) - 1.0 for r in cut), key=abs)
+    check(abs(off) < 0.05, "the chip is %+.1f %% off" % (100.0 * off))
+
+
 c.state(linuxcnc.STATE_ESTOP_RESET)
 c.state(linuxcnc.STATE_ON)
 c.home(-1)
 c.wait_complete()
 l.wait_for_home([1, 1, 0, 0, 0, 0, 0, 0, 0])
-for name, part in (("a", part_a), ("b", part_b), ("c", part_c), ("d", part_d), ("e", part_e)):
+for name, part in (("a", part_a), ("b", part_b), ("c", part_c), ("d", part_d), ("e", part_e), ("f", part_f), ("g", part_g)):
     try:
         part()
         print("part %s: ok" % name)

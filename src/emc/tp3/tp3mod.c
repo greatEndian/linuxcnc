@@ -1132,11 +1132,12 @@ static double rev_commanded(const spindle_status_t *sp, double x)
 static int cycles_of_ms(long p) { return p < 999000 ? (int)((999000 + p - 1) / p) : 1; }
 
 /* The measured speed of a spindle in rev/s, without its sign: the mean of the last ms. At a short servo period one reading jumps by a whole count of the encoder (4 % at 125 us, 3000 rpm and 4096 counts), and a tool with
- * limited jerk then follows the value that comes most often, not the mean. 0 and no number count at once. Once per cycle. BOUND: REV_MS readings */
+ * limited jerk then follows the value that comes most often, not the mean. A spindle that turns does not stand within a ms: 0 or no number for at most that long is a gap in the signal (a count that came late, a lost frame),
+ * and the mean of before goes on over it. From then on 0 and no number count at once, as they do for a spindle that stood before. Once per cycle. BOUND: REV_MS readings */
 enum { REV_MS = 16 };
 static double rev_measured(int spindle, long period)
 {
-    static struct rev_ms { double v[REV_MS], mean; uint64_t beat; unsigned n; } of[EMCMOT_MAX_SPINDLES];
+    static struct rev_ms { double v[REV_MS], mean; uint64_t beat; unsigned n, gap; } of[EMCMOT_MAX_SPINDLES];
     struct rev_ms *m = &of[spindle];
     const double now = fabs(mot_status->spindle_status[spindle].spindleSpeedIn);
     const unsigned most = (unsigned)cycles_of_ms(period > 0 ? period : 1000000);
@@ -1146,9 +1147,14 @@ static double rev_measured(int spindle, long period)
     if (mot_status->heartbeat - m->beat != 1u) m->n = 0;                /* not asked for a while: what was then says nothing */
     m->beat = mot_status->heartbeat;
     if (!(now > 0.0) || !tp3_isfinite(now)) {
+        if (m->n && m->gap < most) {            /* a gap of at most 1 ms behind a speed: the spindle still turns */
+            m->gap++;
+            return m->mean;
+        }
         m->n = 0;
         return now;
     }
+    m->gap = 0;
     m->v[m->n++ % REV_MS] = now;
     if (m->n == 2 * REV_MS) m->n = REV_MS;      /* full: it does not count on (a spindle may turn for weeks), the places in v stay the same */
     k = m->n < most ? m->n : most;

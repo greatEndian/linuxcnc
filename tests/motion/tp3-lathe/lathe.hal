@@ -4,13 +4,16 @@ loadrt trivkins coordinates=xz
 loadrt [EMCMOT]EMCMOT servo_period_nsec=[EMCMOT]SERVO_PERIOD num_joints=[KINS]JOINTS
 loadrt limit2 names=spindle-ramp
 loadrt scale names=spindle-slip,spindle-rps
-loadrt mux2 names=spindle-lost
+loadrt mux2 names=spindle-lost,spindle-gap
+loadrt edge names=spindle-gap-once
 loadrt near names=spindle-near
 loadrt sampler depth=32000 cfg=fffffs
 addf spindle-ramp servo-thread
 addf spindle-slip servo-thread
 addf spindle-rps servo-thread
 addf spindle-lost servo-thread
+addf spindle-gap-once servo-thread
+addf spindle-gap servo-thread
 addf spindle-near servo-thread
 addf motion-command-handler servo-thread
 addf motion-controller servo-thread
@@ -32,7 +35,12 @@ net spindle-goal spindle-ramp.out => spindle-slip.in
 net spindle-rpm spindle-slip.out => spindle-rps.in spindle-near.in2
 # in1 stays 0: the measured speed when its signal is lost
 net spindle-true spindle-rps.out => spindle-lost.in0 sampler.0.pin.3
-net spindle-measured spindle-lost.out => spindle.0.speed-in sampler.0.pin.2
+# a gap in the signal: a rising edge of spindle-gap-once.in makes the measured speed 0 for one servo cycle
+setp spindle-gap-once.in-edge 0
+setp spindle-gap-once.out-width-ns [EMCMOT]SERVO_PERIOD
+net spindle-kept spindle-lost.out => spindle-gap.in0
+net spindle-gap-now spindle-gap-once.out => spindle-gap.sel
+net spindle-measured spindle-gap.out => spindle.0.speed-in sampler.0.pin.2
 net spindle-at-speed spindle-near.out => spindle.0.at-speed
 net line motion.program-line => sampler.0.pin.5
 setp sampler.0.enable 0
