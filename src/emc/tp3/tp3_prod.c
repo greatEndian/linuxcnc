@@ -2855,10 +2855,6 @@ static int playing_publication(const run_t *r, const uint64_t *w)
  * untouched, so job_slot never takes an arbitrary AB_X4 for an operator ABORT. Cleared at the start of every job (job_slot) */
 static struct { uint64_t sid, xe, flags, st, tick; } x4_abort_at;
 
-/* the publication sid of the current job whose terminal wait passed its deadline without a report of its section's end (producer thread only; 0 = none; cleared at the start of every job).
- * The one TP3P_AB_X4 that is no fault of the motion data and that a Stop may release (land_miss, cancel_release); every other one keeps its rule */
-static uint64_t land_miss_sid;
-
 static void stop_record(const run_t *r, const uint64_t *w)
 {
     x4_abort_at.sid = r->sid;           /* the classified ABORT origin, with the report words it rests on */
@@ -2890,7 +2886,6 @@ static int wait_terminal_land(run_t *r)
 {
     uint64_t w[TP3_X4R_END + 1], tick = 0, last_g = 0;
     long long t0 = now_clk(CLOCK_MONOTONIC);
-    int refusal_wait = 0;               /* the newest report on this publication shows the rest behind a refusal's abort: that wait has its own end and is not marked */
     for (;;) {
         int why;
         beat();
@@ -2912,7 +2907,6 @@ static int wait_terminal_land(run_t *r)
             tp3_x4_credit_period(w[TP3_X4R_PERIOD]) && w[TP3_X4R_TICK] > tick) {
             uint32_t f = (uint32_t)w[TP3_X4R_FLAGS];
             tick = w[TP3_X4R_TICK];
-            refusal_wait = 0;
             if (r->moving && r->zero_end && (f & (TP3_X4F_REST_ZERO | TP3_X4F_REST_READY))) {
                 uint64_t origin[16];
                 if (!x4_origin_get(w, origin) && origin[TP3_X4O_PARENT] == r->sid &&
@@ -2930,7 +2924,6 @@ static int wait_terminal_land(run_t *r)
                 }
                 if (f & TP3_X4F_ABORT) {
                     if (st == TP3_X3_ST_REST && (f & TP3_X4F_REFUSAL_ABORT)) {
-                        refusal_wait = 1;
                         goto wait_for_epoch;
                     }
                     stop_record(r, w);
@@ -2974,7 +2967,6 @@ static int wait_terminal_land(run_t *r)
 wait_for_epoch:
         if (now_clk(CLOCK_MONOTONIC) - t0 > TP3P_WAIT_NS) {
             if (alive(r) != 0) continue;    /* a Stop that has changed the epoch takes the epoch exit at the top */
-            if (!refusal_wait && r->head_published) land_miss_sid = r->sid;     /* the one marked cause (reason and site as before) */
             return X4_AT(r);
         }
         nap_ns(TP3P_NAP_NS);
@@ -6215,12 +6207,12 @@ static int cancel_class(int why)
     return why == TP3P_AB_EPOCH || (why == TP3P_AB_X4 && x4_abort_at.sid != 0u && x4_abort_at.sid == pub);
 }
 
-/* why is the marked missing report of this job's own publication (wait_terminal_land's deadline). Its receipt says land 0, and cancel_release may release it behind a newer program epoch, with the
- * same proofs as a cancel */
-static int land_miss(int why)
+/* a job that has failed on this side, whatever the reason: its program ends, its receipt says land 0, and behind a newer program epoch (Stop, Machine Off, the next program) cancel_release
+ * makes room for the next one with the same proofs as behind a cancel: nothing of the old motion is left in the checker and in realtime, and a program always starts from where the axes stand.
+ * Not when this process itself cannot go on: no drive word, a ring missing, a file, the order to quit (and release_vetoes) */
+static int job_failed(int why)
 {
-    const uint64_t pub = (run && run->x4id[1] == hjob.j.sid) ? run->sid : 0u;
-    return why == TP3P_AB_X4 && land_miss_sid != 0u && land_miss_sid == pub;
+    return why != TP3P_AB_NONE && !cancel_class(why) && why != TP3P_AB_QUIT && why != TP3P_AB_RING && why != TP3P_AB_IO && why != TP3P_AB_DRIVE;
 }
 
 /* the eligibility vetoes of a release, as miss bits 1..4 of cancel_release; job_slot asks the same before it publishes the epoch-scoped closing word */
@@ -6253,7 +6245,7 @@ static void jobrec_put(const tp3g_ho_job *j, uint64_t xreq, uint64_t rt_rs, uint
     p->xe = run ? run->xe : 0u; p->xreq = xreq; p->ev_post = hjob.ev_post; p->ev_chunk = hjob.ev_chunk;
     p->rt_rs = rt_rs; p->ack_xe = ack_xe; p->rearm_stage = stage; p->prior_xe = j->k && njob > 0 ? jr_at(njob - 1)->xe : 0u;
     p->abort_why = result.abort_why; p->gen_code = result.gen_code; p->gen_reason = result.gen_reason;
-    p->land = cancel_class(result.abort_why) || land_miss(result.abort_why) ? 0 : result.land;      /* a cancelled job never reached LAND, even with a LAND entry submitted; nor did one whose end was never reported */
+    p->land = cancel_class(result.abort_why) || job_failed(result.abort_why) ? 0 : result.land;      /* a cancelled job never reached LAND, even with a LAND entry submitted; nor did one that has failed */
     p->cells_pub = run ? run->cells_pub : 0L; p->rows = result.rows; p->windows = result.windows; p->entries = result.entries;
     p->hash = result.hash; p->shash = result.stream_hash;
     p->land_rs = lr->rs; p->land_x = lr->xb; p->land_w2 = lr->gw; p->land_w3 = lr->sw; p->land_sxm = lr->sxm;   /* zero for k 0 (no request) */
@@ -6348,7 +6340,7 @@ static void job_close_word(void)
 /* edge (b) of the slot life cycle (see the comment above jobrec_t). Called by job_slot on the producer thread after jobrec_put, with job_state still 2
  * (running), so tp3_prod_ready is 0 and the planner's CAS 0 -> 4 cannot write the slot while this waits. Returns 1 after the release store of job_state 0
  * (finished stays 0); 0 = the caller closes the slot as before (3, finished 1).
- * Not eligible at once (0, no wait; one sample and the same line): any terminal reason other than TP3P_AB_EPOCH or the classified ABORT origin of TP3P_AB_X4, the -n mode, an I/O failure,
+ * Not eligible at once (0, no wait; one sample and the same line): a reason behind which this process cannot go on (job_failed), the -n mode, an I/O failure,
  * a failed tentative generation, or no receipt room. Eligible: a bounded wait (beat; TP3P_NAP_NS polls; TP3P_WAIT_NS without progress of RT position, X1 completion,
  * checker consumption, rt_epoch or xe; quit ends it at once) for all five conditions together, after the old keyed receipt handshake drained (wait_receipts, its own
  * PIN-anchored bound). Every read of the old job (hjob, run, result, jobrec) happens before the release store; the one success line is formatted before it and written
@@ -6372,7 +6364,7 @@ static void job_close_word(void)
  * run; the producer thread is the only writer of hjob, run, result, jobrec, x4_abort_at, x4_pub_own, x4_rest_sid and x4_rest_own. Release: result.abort_why is set to 0 BEFORE
  * the release store, so a run that ends here writes P.stat rc 0 and P.id abort_why 0 without the 0x040 veto; jobrec[njob - 1] keeps the cancel reason and land 0;
  * result.land and every other word, pilot_io (0 here, bit 2) and the other veto causes are unchanged.
- * A marked missing report of the section's end (land_miss) is eligible too. It waits for a newer program epoch without a time bound (heartbeat and quit as ever), then the same proofs under the same
+ * A job that has failed on this side (job_failed) is eligible too. It waits for a newer program epoch without a time bound (heartbeat and quit as ever), then the same proofs under the same
  * bounds; released, its epoch-scoped closing word is cleared first; refused, the slot closes with the permanent word */
 #define TP3P_CANCEL_TOTAL_NS (2 * TP3P_WAIT_NS)    /* the receipt bound plus one no-progress window; a TEST bound derived from TP3P_WAIT_NS, no production claim */
 static int cancel_release(int io)
@@ -6384,14 +6376,14 @@ static int cancel_release(int io)
     const uint64_t ret = pub ? pub : (own == x4_rest_own ? x4_rest_sid : 0u);   /* the publication whose retirement is owed */
     const unsigned jk = hjob.j.k;
     const int why = result.abort_why;
-    const int lost = land_miss(why);
+    const int lost = job_failed(why);
     uint64_t w[TP3_X4R_END + 1] = { 0u }, rte = 0u, xn = 0u, ab = 0u, ack = 0u, rxe = 0u, rst = 0u, rtick = 0u, sb0, xd0, cs0, e0, x0;
     uint32_t miss = 0u, gate;
     const long long w0 = now_clk(CLOCK_MONOTONIC);      /* the printed times; the bounds below run on realtime's clock */
     long long t0 = rt_ns(), last = t0, now = t0;
     char line[1024];                    /* room for the four appended fields */
     int n;
-    miss |= (uint32_t)!(cancel_class(why) || lost) << 0;     /* the class the receipt used for its land (same predicate as the notes), or the marked missing report */
+    miss |= (uint32_t)!(cancel_class(why) || lost) << 0;     /* the class the receipt used for its land (same predicate as the notes), or a job that has failed */
     miss |= release_vetoes(io);
     gate = miss;                        /* a gate miss still closes at once (no wait), after ONE sample of the compared words and the same line */
     sb0 = atomic_load_explicit(&segi->rt_s_bits, memory_order_relaxed);
@@ -6430,7 +6422,7 @@ static int cancel_release(int io)
             break;
         }
         now = rt_ns();
-        if ((((x4_abort_at.st >> 8) & 255u) == TP3_X3_ST_FAULT || lost) && !(rte > jep)) {   /* nor has the Stop behind a missing report; quit still ends it */
+        if ((((x4_abort_at.st >> 8) & 255u) == TP3_X3_ST_FAULT || lost) && !(rte > jep)) {   /* nor has the Stop behind a job that has failed; quit still ends it */
             t0 = last = now;            /* a fault: the operator's abort has no time limit */
         }
         if (gate || (miss & (1u << 3 | 1u << 6 | 1u << 13 | 1u << 14)) != 0u) {
@@ -6541,7 +6533,6 @@ static void job_slot(void)
     dry_say(0); atomic_store_explicit(&job_state, 2, memory_order_release);        /* in this order (tp3_prod_dry): the sign of the job before is down when this one runs */
     memset(&result, 0, sizeof result);
     memset(&x4_abort_at, 0, sizeof x4_abort_at);   /* the classified ABORT origin is per job */
-    land_miss_sid = 0u;                 /* per job */
     x4_pub_own = 0u; x4_rest_sid = 0u; x4_rest_own = 0u;    /* per job, before rearm and run_section_job can draw a publication sid for it */
     if (jr_why) {
         result.abort_why = jr_why;
@@ -6684,12 +6675,14 @@ static void job_slot(void)
         atomic_store_explicit(&job_state, 0, memory_order_release);      /* re-armed: the planner may copy the next closed job (CAS 0 -> 4); finished stays 0 */
         return;
     }
-    if (land_miss(result.abort_why) && !release_vetoes(io)) {
+    if (job_failed(result.abort_why) && !release_vetoes(io)) {
         /* said and published now, not only when the slot closes: realtime ends the program at once if moves are queued. The slot stays taken until cancel_release has its proofs; a refused
          * release closes it with the permanent word as before */
-        fprintf(TP3G_ERR, "tp3_prod: TP3_LOG the motion of move %llu..%llu ended short: no report of its end within %lld ms (reason %d, tp3_prod.c:%d, publication %#llx, epoch %llu); Stop ends the program, then the next one runs\n",
-                (unsigned long long)hjob.j.iseq_first, (unsigned long long)hjob.j.iseq_last, (long long)(TP3P_WAIT_NS / 1000000), result.abort_why, run->x4_site, (unsigned long long)run->sid, (unsigned long long)hjob.j.epoch);
-        word_store(((uint64_t)hjob.j.epoch << 32) | ((uint64_t)TP3P_AB_X4 << 8) | TP3_SEGI_PWORD_SCOPED | 1u);
+        const uint64_t pub = run && run->x4id[1] == hjob.j.sid ? run->sid : 0u;    /* run can still be that of the job before */
+        if (pub) atomic_store_explicit(&segc->steps.x4_abandon, pub, memory_order_release);     /* withdrawn here for every failed job, whatever place has found it: cancel_release waits for the answer (asked twice is asked once) */
+        fprintf(TP3G_ERR, "tp3_prod: TP3_LOG the motion of move %llu..%llu ended short (reason %d, tp3_prod.c:%d, publication %#llx, epoch %llu); Stop ends the program, then the next one runs\n",
+                (unsigned long long)hjob.j.iseq_first, (unsigned long long)hjob.j.iseq_last, result.abort_why, pub && result.abort_why == TP3P_AB_X4 ? run->x4_site : 0, (unsigned long long)pub, (unsigned long long)hjob.j.epoch);
+        word_store(((uint64_t)hjob.j.epoch << 32) | ((uint64_t)((unsigned)result.abort_why & 0xffu) << 8) | TP3_SEGI_PWORD_SCOPED | 1u);
     }
     if (cancel_release(io)) {
         return;                         /* edge (b): an operator cancel, released after all five conditions; finished stays 0 */
