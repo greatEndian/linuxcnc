@@ -354,7 +354,7 @@ def by_number():
             wait(idle, "the short lines, " + what, 40)
         check(at(20, 0, 0), "%s ends at %s" % (what, place()))
         x = [r[0] for r in rows]
-        moves = [i for i in range(1, len(x)) if x[i] != x[i - 1]]
+        moves = [i for i in range(1, len(x)) if abs(x[i] - x[i - 1]) > 1e-9]        # the record can begin with the last cycle of the move before: some 1e-11 mm
         took[what] = (moves[-1] - moves[0] + 1) * T
         jerk[what] = max(abs(x[i + 3] - 3 * x[i + 2] + 3 * x[i + 1] - x[i]) for i in range(len(x) - 3)) / T ** 3
         print("%s: %.3f s, jerk %.0f" % (what, took[what], jerk[what]), file=sys.stderr)
