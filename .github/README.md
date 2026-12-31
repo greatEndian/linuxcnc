@@ -7,7 +7,19 @@ It stands on the work of others. LinuxCNC comes from its many authors. Parts of 
 
 > **Simulation only.** tp3 has never moved a real machine. Do not connect it to one. This is a test version, and we want to hear what goes wrong.
 
-[Build and start](../MANIFEST-tp3.md#build-and-start) | [Which setting does what](#which-setting-does-what) | [All words in detail](../MANIFEST-tp3.md) | [Known issues](../KNOWN-ISSUES-tp3.md)
+[Build and start](#try-it) | [What is new](#what-is-new) | [Which setting does what](#which-setting-does-what) | [Lathes](#lathes) | [Servo periods](#the-pc) | [All words in detail](../MANIFEST-tp3.md) | [Known issues](../KNOWN-ISSUES-tp3.md)
+
+## What is new
+
+| Update | What it brought |
+|---|---|
+| 5 | On a lathe the feed per revolution follows the spindle while its speed changes, also with fast spindles, and on rapid moves the spindle gets the speed of the next cut at once. A limit that is lowered while a program runs no longer ends the program. 18 servo periods from 100 µs to 2 ms driven on the real clock without a missed cycle |
+| 4 | Behind an error the next program starts, LinuxCNC need not be closed. A program that ends in a chain of very short moves reaches its end. The graphs for every setting |
+| 3 | `G64 R3` switches back to tp3. On a slow PC the planner takes less computing time by itself. No crawl with an old machine file. At feed 0 a program waits as long as you like |
+| 2 | A dragged slider is taken over evenly. Real drives stay off until the PC is ready for them |
+| 1 | Dense programs run faster: up to eight lines at once. A dragged feed slider no longer stops the axes |
+
+You have it already? In its folder type `git pull --ff-only`, then `bash scripts/tp3-install "$PWD"`.
 
 ## What it does for you
 
@@ -20,7 +32,9 @@ It stands on the work of others. LinuxCNC comes from its many authors. Parts of 
 | a stop that is always ready | a complete stop stored behind every step | works by itself |
 | a second opinion | a separate checker for every step and every stop | works by itself |
 | threads and rigid taps | limited jerk up to the spindle speed, several starts | `G33`, `G76`, `G33.1` |
+| a lathe with an even chip | the feed follows the spindle, also while it speeds up or slows down | `G95`, `G96` |
 | four and five axes | a tolerance of its own for the turning axes, slow motion close to a pole | `G64 E`, `POLE` |
+| drives that answer late | they are told in advance what comes (feedforward) | [`axis_mm_tp3_servo.ini`](../configs/sim/axis/axis_mm_tp3_servo.ini) |
 | to see what happened | one log for every program, a report packed by one command | `tp3-report` |
 | LinuxCNC's own planner for one part | the program chooses, line by line | `G64 R` |
 
@@ -132,8 +146,22 @@ Behind every step a complete stop is stored:
 |---|---|
 | `G33`, `G76` | threads that follow the spindle; `D` sets the start angle, for threads with several starts |
 | `G33.1` | rigid tapping |
-| `G95` | feed per revolution |
+| `G95` | feed per revolution, with the measured speed of the spindle: see [Lathes](#lathes) |
 | `M54 P1`, `P2`, `P0` | with cutter compensation the feed on arcs is that of the cutting edge: on all arcs, on inside arcs only, off |
+
+## Lathes
+
+At constant surface speed (`G96`) the spindle changes its speed all the time while the tool goes to a smaller diameter. With `G95` the feed has to go with it, or the chip gets thicker and thinner. tp3 works out the motion some hundredths of a second ahead, so since update 5 it uses the speed that the spindle **will** have then: the measured speed, carried on, and always between the measured and the commanded one.
+
+![Facing with constant surface speed: spindle speed, and how far every turn is off](tp3/lathe-chip.png)
+
+![The largest error of one turn for four spindle ramps, before and since update 5](tp3/lathe-ramps.png)
+
+- **On rapid moves** the spindle gets the speed of the next cut at once, not the one of where the tool is just now. So the axes wait less in front of the cut, and a move far out no longer slows the spindle down.
+- **What it needs:** the measured speed at `spindle.N.speed-in`, in revolutions per second, and `spindle.N.at-speed`. In front of every cut that begins behind a rapid move, a start of the spindle or a new speed the axes wait for `at-speed`, as in LinuxCNC. Inside a cut nothing can wait; there the feed follows.
+- **A sudden new speed** (the spindle override moved in one step): nobody can know how fast the spindle will follow before it begins. In our tests a turn was then up to 5 % off, for about 0.05 s. When the drive of the spindle was switched off and on again in the cut, it was up to 24 %.
+- **The measured speed is 0 or no number:** the tool stands.
+- **How far down the surface speed can hold** depends on the spindle alone. Facing with 200 m/min and `F0.25`, a spindle that gains 2,000 rev/min per second keeps up down to a diameter of about 26 mm, one with 6,000 rev/min per second down to about 18 mm. Below that the surface speed falls, but the chip stays even.
 
 ## Four and five axes
 
@@ -163,6 +191,7 @@ At a change between the two the axes stand for a moment. Probing, locking turnin
 - `tp3log` writes one log for every program into `linuxcnc/tp3-logs` in your home folder. `tp3-report` packs log, machine file and program into one ZIP file. Nothing is sent.
 - The pins `tp3.*` show the state in HAL: ready, running, warnings, refusals, faults and the reserve in milliseconds.
 - With a driver for real hardware loaded, the machine stays off as long as the PC is not ready for it (`[TP3]LOCK`).
+- `[TP3]DISCREPANCY_TIME` tells tp3 how long your safety system waits before it acts by itself. A time that is too short for tp3 is refused at the start.
 
 ## The PC
 
@@ -176,14 +205,11 @@ At a change between the two the axes stand for a moment. Probing, locking turnin
 
 | Servo period | LinuxCNC on the real clock | Simulator |
 |---|---|---|
-| 62.5 µs | one servo cycle missed in 111 s: only to try it out | to the end |
-| 100, 125 and 250 µs | clean | to the end |
-| 150, 200, 300, 333.333, 400, 500, 600, 750 and 800 µs | not driven | to the end |
-| 1 ms | clean | to the end |
-| 1.05, 1.25, 1.5 and 1.75 ms | not driven | to the end |
-| 2 ms | clean | to the end |
+| 62.5 µs | two servo cycles missed in the first of two runs: only to try it out | to the end |
+| 100, 125, 150, 200, 250, 300, 333.333, 400, 500, 600, 750 and 800 µs | clean | to the end |
+| 1, 1.05, 1.25, 1.5, 1.75 and 2 ms | clean | to the end |
 
-*Clean:* two programs, 111 s of motion, no fault, no step refused, no servo cycle missed.
+*Clean:* two programs (`adaptive-milling`, `slot-around-a-cylinder`), 109 s of motion at every period, no fault, no step refused, no servo cycle missed. Driven with update 5 on one PC with a realtime kernel and simulated axes.
 *To the end:* five programs of [`nc_files/tp3`](../nc_files/tp3/README.md) each, and no step refused.
 A program takes nearly the same time at every period. Only very short lines (`fine-spiral.ngc`, 0.1 mm) take 2 % less time below 0.5 ms, and 4 to 9 % more from 1.75 ms up.
 
@@ -195,6 +221,12 @@ bash tp3-install
 cd ~/linuxcnc-tp3
 . scripts/rip-environment
 linuxcnc configs/sim/axis/axis_mm_tp3.ini
+```
+
+Eight tests of our own show whether everything works on your PC. They take about seven minutes; close LinuxCNC first:
+
+```
+runtests tests/motion/tp3-*
 ```
 
 Your own simulated machine needs three lines in its INI file:

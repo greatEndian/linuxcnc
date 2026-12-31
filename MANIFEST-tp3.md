@@ -89,6 +89,8 @@ All your own lines stay. If `TPMOD` or `PLANNER_TYPE` is already there, change i
 | `G64.1 P2 Q5` | rounding by distance: at most 2 before a corner between feed moves, 5 between rapid moves |
 | `M54 P1`, `P2`, `P0` | with cutter compensation the feed on arcs is that of the cutting edge: all arcs, inside arcs only, off |
 | `G33 D`, `G76 D` | start angle of a thread in degrees, for several starts |
+| `G96` | constant surface speed. On rapid moves (`G0`) the spindle gets the speed of the place where they lead, up to eight moves ahead, as soon as the first one begins; in a cut the speed belongs to X, as in LinuxCNC. LinuxCNC's own planner (`G64 R0` to `R1`) follows X on rapid moves too |
+| `G95` | feed per revolution. It needs the measured speed at `spindle.N.speed-in`, in revolutions per second. tp3 works the motion out ahead, so it uses the speed that the spindle will have when a step is driven: the measured one, carried on by 39 ms, always between the measured and the commanded speed. In these moves `OVERRIDE_PERIOD` does not count, a changed speed is taken over every 8 ms |
 
 ## Prepare a PC
 
@@ -140,7 +142,7 @@ A report is public: everybody can read your INI file and your NC program. Look i
 New files with their SHA-256, then the files of LinuxCNC that were changed.
 
 ```
-a580784b8b3f106645542ca1fc1a99e19527dda76d9f9317383a6d554a8a3c95  .github/README.md
+1502c316c9cfb94e442fb1ac0545b42a52be50db805d780fb02ce985bd7c0790  .github/README.md
 20220d5f1ee41405914ee3f0a090b5bcb5abc53256417e1def121ebab1b739b3  .github/tp3/acceleration.png
 f1b4342cbed42493676967c90921950f32e966608c7eabe2956075e21043bfc7  .github/tp3/axis-limits.png
 6fa9a78f03ca41cc635a920784c4fb2764f0deec8cf5ed4949f5dacbe940f002  .github/tp3/corner-time.png
@@ -148,11 +150,13 @@ b28214638f146a031ab879e583909f85b100f7130523c36d70d299b705c1801f  .github/tp3/co
 79c93c68d380f1968e9e5ee44258200a8717fa5ec2d764aa7b59c3b6ba7dc39e  .github/tp3/feed.png
 db27a2d8f6c2644b19e864a05790d76fe6b61a1ec4c1fc8d849ebb38bbd922b4  .github/tp3/jerk-and-tolerance.png
 e78b64deaf6b46bf784fe37a145ace4f41afabcd7ed8f74ab20afcacc68f8c68  .github/tp3/jerk.png
+6a7fc0765a5c90ec1c93dc3a02b98f704c0d763742154b175b0b5ac7b78ced3b  .github/tp3/lathe-chip.png
+6b73d2b261318699d8f3ff389e7e8bd3c66608549d4e597365903d573c61c8dd  .github/tp3/lathe-ramps.png
 9161453c343fd04deef231dd909e52dd4be627f7d0716a46815e54095870fb12  .github/tp3/stored-stop.png
 2d819ba356bcab3364ca565a7854e37d3ac5d632dfb06a63226386f3d9c93873  .github/tp3/three-setups.png
 35851c69117b82aa763c0bd9625a1d4248108c4a896e268a7c292ee7929920a9  .github/tp3/tolerance.png
 d75bb180aca916737fbcb21c6fb9880e7511895addb8c42606004b0f774612a3  .github/tp3/which-jerk.png
-e669fafc1c412a779fa048b872a150f70f9a036b08c0a0a92e9c3a2a295e579b  KNOWN-ISSUES-tp3.md
+847899635bf710dade43ebc53426922bb35a807efe3ade536c0ecef080c6d3d8  KNOWN-ISSUES-tp3.md
 051df3e31d65ebc1bb9fcc4534e4ded3f9da5ff50e90f4dfe78094f94c150bbf  configs/sim/axis/axis_mm_tp3.ini
 f46af818d5dc6c6715f0936ac243fab7ae154d9e78592a1bc849fdf690e767a8  configs/sim/axis/axis_mm_tp3_servo.ini
 cd9a3c53b5118143e777c4a4008a5d7d6ccc564b0335110ae974bd8301b7ff25  configs/sim/axis/vismach/5axis/table-rotary-tilting/xyzac-trt-tp3.ini
@@ -204,7 +208,7 @@ ae9a7750c67c5dea8f8f2eff6af775d7b484474dbc3754863b3d819196d9d2e9  src/emc/tp3/tp
 d02360f54bef173144c90a9c073920eb3eef01f9ab818853e70508bbeb7e1384  src/emc/tp3/tp3_period.h
 a83173d1c7336f550d8c232f09b124c57221b36ff2cb923f5f2967077d886a73  src/emc/tp3/tp3_piece.h
 5bab5eec9e4e418e641c6e20be753b7ca3f16e845ec5bcd9b48702f1e55b84d8  src/emc/tp3/tp3_port.h
-6809f3c17635e5f10228ee891f99013b4432954721a01458e8abafb4baabbf0f  src/emc/tp3/tp3_prod.c
+dc972ceb185961bda9a537c126ae2dbd575ec1d3d5e88b16eb3fe1461e03915c  src/emc/tp3/tp3_prod.c
 3641aad3db93e6143e2fdda5d24e08cf3254e488dc2a0fca171690d04a5e7a97  src/emc/tp3/tp3_prod.h
 3c0cc9449fb573e6cd3ae2aa9486daa6697594c4dbcfc340e3b8991e7a256874  src/emc/tp3/tp3_prod_axes.h
 9759384b9112606fb28a244509ea8415f7b5b867706b94e505abb2c00ba9d0f7  src/emc/tp3/tp3_ring.c
@@ -218,7 +222,7 @@ f4239e16ba1214087eb398b9d23624ade49d0441f6c01934a7a1fd0f36e37780  src/emc/tp3/tp
 8d517c50890971caeb4f0b96a3bb5fb6460adb0e154c206d5cf656b9cad05808  src/emc/tp3/tp3_split.h
 8ee76766c33f59cae3b6d836355c35ecc1136a79da99392dd844049e5fad95e8  src/emc/tp3/tp3_tap.c
 d9eb83d87206cf44883b334d6be415056ccd7235528df36c9f165a70d08ced54  src/emc/tp3/tp3_tap.h
-e77b0c3148fba3a6dc4778d80df046821fddd238f6c652c9529c87ccf9700bbb  src/emc/tp3/tp3_two.c
+ce8f0acc1309203e9f2755a9b293be3de0255ed7e8bee21d1b78f93d5e768854  src/emc/tp3/tp3_two.c
 29b5eb32eeb7b0c5add102b5bc010c2ef51374e3e5a1fe182dec3cd19901fe23  src/emc/tp3/tp3_x1.c
 166821b34b82d4b8fc34d28979386f6bb5295e68c787929d2b5fbc72b387151d  src/emc/tp3/tp3_x1.h
 db49de48c37f7a1f8640784047e5d9246750b178e00a97f6250122ba79381923  src/emc/tp3/tp3_x1_shm.h
@@ -286,7 +290,7 @@ bdc2edb0720dde48792b52b8435073be821201210c584358939b73964066ac5d  src/emc/tp3/tp
 c35f63668ee9b5d4475fa46d3a23787fc068c21f66a708aaaff90fcf4eecc06f  src/emc/tp3/tp3g_win.c
 b5b8a1eae1f7d1f58c7e693f7befd971ecd4d943c84e8d62e1f2470450b8b190  src/emc/tp3/tp3g_win.h
 5912b57cd01feb1a9ad5d5b782fca3695a4a3a28f581eb2814cf65e6e353f156  src/emc/tp3/tp3log.py
-4bf9352ed01a30577c5c25b509f31f0e958a933cfa5f4e8971d433d5818c6387  src/emc/tp3/tp3mod.c
+ee904be3124d69408f7f1f8083e318e75c030ca649a782cf8261791a1fab46d9  src/emc/tp3/tp3mod.c
 72053c5e2083f8694de4c282eefaa2801860f749b4300b97179ae5ab250439ab  src/emc/tp3/tp3planner.c
 680bcb1a4bd618d4954d2c10f4f074a6eec667a35ac9f9e2eb36f540086e7e8e  src/emc/tp3/tpn_geom.c
 9b5f957e1c24ab6d40fd7578695f22f0658af956f766a49032ece3f9a97c0aa4  src/emc/tp3/tpn_geom.h
@@ -323,6 +327,15 @@ e917fde570b64594c4044a2f51b6188ffdee1f762bd3265326dafbbcc3449afb  tests/motion/t
 42037c4f0dd08a00df961465815eeb8cbdfa8921b9c7d38dfcaa1b8fd1c38bf0  tests/motion/tp3-interrupts/test-ui.py
 2529ae7bfb1c0c212b6101737a7b421bb2139781a5680ad33fa86d5a6a0ed010  tests/motion/tp3-interrupts/test.ini
 9424a159d20d3af8e06dec9edda100823542e47da0673e19fc3582f3bca8a71a  tests/motion/tp3-interrupts/test.sh
+b93ae9392b9ba5bb675af7163acb4d0e49c96e652f1c605a58d483f09ea527b9  tests/motion/tp3-lathe/expected
+8d173a1d7a6b011e0a5646bc0ae681f9f3780da8b3f7ca871dfadd6962eda1ad  tests/motion/tp3-lathe/face.ngc
+d9d7fc48bdbe928427f25d6277b73839f876edf403e15c98da29ce3734ed7622  tests/motion/tp3-lathe/lathe.hal
+3ace9d6e72f5c2674bf760b9bb34ca2a7ebf2f6dbd4d58bb19dcff7d29044451  tests/motion/tp3-lathe/skip
+1ff583c7fa4d0cf7c732ed7f314ffdf180d407a18bf754da3f168faff1e272b4  tests/motion/tp3-lathe/test-ui.py
+156664c593a86d135d532d2e0e97f48a1f2dbe6428769a5495b595ae30fbcadb  tests/motion/tp3-lathe/test.ini
+ce3b01d3153dc2500a1e46db9bff3d3e316f2102a44ee13c3c15f1872d6043ab  tests/motion/tp3-lathe/test.sh
+3fa6873af977f1ec31a0330657aacb3afb8ae14b2983df2ee09aa7ae1de14c1e  tests/motion/tp3-lathe/turn.ngc
+f04de506df4e6bcab7f700952a058f0ffc812c43cc83225324c21e0b4c9ec99c  tests/motion/tp3-lathe/two-cuts.ngc
 eb127aaa4fb0471790947217ab88508f2cbff960f5f58d03d4ac6835f18e59a5  tests/motion/tp3-limits/expected
 b6e9f535574b2823f7e501aa4b7e016ad6dddb581b123527a1a41c47e35b66ac  tests/motion/tp3-limits/output.ngc
 2bdb0592a93947c9dce4a68d11c6d00cd9b75546005421cabe46542b7778ac40  tests/motion/tp3-limits/sample.hal
