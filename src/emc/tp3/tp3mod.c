@@ -513,6 +513,7 @@ static double rev_ref;                  /* the spindle speed (rev/s) the moves i
 static double rev_ratio = -1.0;         /* measured / planned spindle speed of the running move, once per cycle; below 0 = it is not in feed per revolution */
 /* what is known of the spindle of the last move in feed per revolution (rev_watch): its measured speed, one value per ms, the X beside it, and the speed it will have when the steps of now are driven */
 static struct { double v[32], x[32], soon; uint64_t beat; unsigned n; int spindle, c; } spin;
+static uint64_t own_rev = ~0ull;        /* the straight cut in feed per revolution that realtime plays itself (own_section): its speed follows the spindle in every cycle, it needs no forecast and no factor. A number is never used again (tp3_seg.h) */
 #define REV_ROOM 2.0                    /* the factor of a move in feed per revolution goes up to REV_ROOM x the largest feed override: room for the spindle's own override (AXIS: at most that of the feed, if the INI names no other) and its swings */
 #define REV_TOP 1000.0                  /* rev/s (60000 rpm), above every spindle: the reference where the speed is not known (no S word; G96 without D and without a limit in the INI) */
 static uint64_t epoch_published = ~0ull;
@@ -1127,6 +1128,35 @@ static double rev_commanded(const spindle_status_t *sp, double x)
     return fabs(c) / 60.0;
 }
 
+/* cycles that make 1 ms: the least that do (3 of 400 us are 1.2 ms) */
+static int cycles_of_ms(long p) { return p < 999000 ? (int)((999000 + p - 1) / p) : 1; }
+
+/* The measured speed of a spindle in rev/s, without its sign: the mean of the last ms. At a short servo period one reading jumps by a whole count of the encoder (4 % at 125 us, 3000 rpm and 4096 counts), and a tool with
+ * limited jerk then follows the value that comes most often, not the mean. 0 and no number count at once. Once per cycle. BOUND: REV_MS readings */
+enum { REV_MS = 16 };
+static double rev_measured(int spindle, long period)
+{
+    static struct rev_ms { double v[REV_MS], mean; uint64_t beat; unsigned n; } of[EMCMOT_MAX_SPINDLES];
+    struct rev_ms *m = &of[spindle];
+    const double now = fabs(mot_status->spindle_status[spindle].spindleSpeedIn);
+    const unsigned most = (unsigned)cycles_of_ms(period > 0 ? period : 1000000);
+    unsigned i, k;
+
+    if (m->n && mot_status->heartbeat == m->beat) return m->mean;       /* asked once more in the same servo cycle */
+    if (mot_status->heartbeat - m->beat != 1u) m->n = 0;                /* not asked for a while: what was then says nothing */
+    m->beat = mot_status->heartbeat;
+    if (!(now > 0.0) || !tp3_isfinite(now)) {
+        m->n = 0;
+        return now;
+    }
+    m->v[m->n++ % REV_MS] = now;
+    if (m->n == 2 * REV_MS) m->n = REV_MS;      /* full: it does not count on (a spindle may turn for weeks), the places in v stay the same */
+    k = m->n < most ? m->n : most;
+    if (k > REV_MS) k = REV_MS;
+    for (i = 2, m->mean = now; i <= k; i++) m->mean += m->v[(m->n - i) % REV_MS];
+    return m->mean /= k;
+}
+
 /* FEED PER REVOLUTION. A step is driven REV_AHEAD ms behind the measurement it is made with: a changed factor acts within T7 (32 ms), stands for a batch of steps (8 ms, 4 on the average), and LinuxCNC interpolates the position (2.5 ms). So these moves go with the speed the
  * spindle will have then: the mean of REV_MEAN ms (an encoder counts in steps), carried on by its change over REV_BASE ms. Always between the measured and the commanded speed: a spindle goes to its
  * command and stays there. In constant surface speed the commanded speed belongs to X, and X goes on as it moves now. Once per cycle; it calculates once per ms */
@@ -1135,8 +1165,8 @@ static void rev_watch(int spindle, long period)
 {
     const spindle_status_t *sp = &mot_status->spindle_status[spindle];
     const long p = period > 0 ? period : 1000000;           /* a bad period is reported elsewhere and must not divide here */
-    const int every = p < 999000 ? (int)((999000 + p - 1) / p) : 1;         /* so many cycles from value to value: the least that make 1 ms (3 of 400 us are 1.2 ms) */
-    const double now = fabs(sp->spindleSpeedIn), x = mot_status->carte_pos_cmd.tran.x, dt = 1e-6 * p * every;      /* dt: ms from value to value */
+    const int every = cycles_of_ms(p);          /* so many cycles from value to value */
+    const double now = rev_measured(spindle, period), x = mot_status->carte_pos_cmd.tran.x, dt = 1e-6 * p * every;      /* dt: ms from value to value */
     double a = 0.0, b = 0.0, c;
     int i;
 
@@ -1153,7 +1183,7 @@ static void rev_watch(int spindle, long period)
     spin.c = 0;
     spin.v[spin.n % 32u] = now;
     spin.x[spin.n % 32u] = x;
-    spin.n++;
+    if (++spin.n == 64u) spin.n = 32u;          /* as above */
     spin.soon = spin.v[(spin.n - 1u) % 32u];
     if (spin.n < REV_BASE + REV_MEAN) return;
     for (i = 1; i <= REV_MEAN; i++) {
@@ -1433,22 +1463,23 @@ static int tap_gate_open(const tp3_xpiece *qt)
 /* C12: end of the synced span of the thread that is about to start: from the adopted piece that holds s (the planner stops before a thread, so s is on its first piece) over the
  * following pieces that are spindle-position synchronized, up to and including a piece that ends in a stop. Returns 0 if the piece at s is not such a piece (nothing of the thread
  * adopted yet): the thread waits. The span is what is adopted: a thread whose later moves are not adopted yet is gated on the part RT has (residual: V at the horizon end, as for
- * any lagging planner). BOUND: ex.npc <= TP3_MAX_PIECES iterations, no division beyond the ring index */
-static int thread_span_end(double *end)
+ * any lagging planner). BOUND: ex.npc <= TP3_MAX_PIECES iterations, no division beyond the ring index. Returns the first piece */
+static const tp3_xpiece *thread_span_end(double *end)
 {
-    int i, in_run = 0, closed = 0;
+    const tp3_xpiece *first = NULL;
+    int i, closed = 0;
     double e = 0.0;
     for (i = 0; i < ex.npc; i++) {
         const tp3_xpiece *q = &ex.pc[(ex.pc_head + i) % TP3_MAX_PIECES];
-        if (!in_run) {
+        if (!first) {
             if (!(q->s1 > ex.x.s)) {
                 continue;                       /* behind s */
             }
-            if (q->p.kind == TP3_PIECE_NONE || q->p.sync != TC_SYNC_POSITION) {
-                return 0;
+            if (!tp3_piece_own(&q->p)) {
+                return NULL;
             }
-            in_run = 1;
-        } else if (q->p.kind == TP3_PIECE_NONE || q->p.sync != TC_SYNC_POSITION) {
+            first = q;
+        } else if (!tp3_piece_own(&q->p)) {
             closed = 1;
             break;
         }
@@ -1459,11 +1490,11 @@ static int thread_span_end(double *end)
         }
     }
     /* a thread starts when its last piece is here, or when the executor has no room for more of it; while its rest is still coming it waits */
-    if (!in_run || (!closed && (tp3_ring_available(&segv->chunks, ex.consumer_next) == 0u || tp3_exec_chunk_due(&ex, &segv->chunks)))) {
-        return 0;
+    if (!first || (!closed && (tp3_ring_available(&segv->chunks, ex.consumer_next) == 0u || tp3_exec_chunk_due(&ex, &segv->chunks)))) {
+        return NULL;
     }
     *end = e;
-    return 1;
+    return first;
 }
 
 /* C12: the thread's synced run starts (its at-speed wait, its index, the position law) only when V >= the end of its synced span; the gate runs BEFORE thread_start so that a wait
@@ -1482,23 +1513,26 @@ static int thread_gate_open(void)
 
 /* a thread (G33) is a section of its own between two exact stops and its place follows the spindle: no steps come for it, the executor plays it with its own law (the dispatch block of tpRunCycle: its gates, its index,
  * sync_mode 2). Here, once per cycle, only at rest and without a stream: its table is compared, X3 lets the axes go at its start and takes them back at its end. Called BEFORE a pending section entry of the same cycle, so
- * that X3's view and the executor show the same section */
-_Static_assert(TP3_SYNC_POSITION == (int)TC_SYNC_POSITION, "tp3_piece_own names stock's value");
+ * that X3's view and the executor show the same section. 1 = a cut in feed per revolution was let go in this cycle */
+_Static_assert(TP3_SYNC_POSITION == (int)TC_SYNC_POSITION && TP3_SYNC_VELOCITY == (int)TC_SYNC_VELOCITY, "tp3_piece_own names stock's values");
 static int own_row(int kind, int sync)
 {
     return (kind == TP3_IN_LINE || kind == TP3_IN_TAP) && sync == TC_SYNC_POSITION;
 }
 
-static void own_section(void)
+static int own_section(void)
 {
     if (x3s.rebase_req || !exec_at_rest() || pose_held || x2s.st == TP3_X2_ST_WAIT || x2s.st == TP3_X2_ST_ACTIVE) {
-        return;
+        return 0;
     }
     if (ex.x.s == 0.0) {
         const tp3_seg *sg = iseq_done < iseq_next ? seg_of(iseq_done) : NULL;
-        double end;
-        if (sg && own_row(sg->kind, sg->sync) && thread_span_end(&end) && tp3_x3_own_table(&x3s) && span_gate_covers(end)) {
-            (void)tp3_x3_let_go(&x3s);
+        double end = 0.0;
+        const tp3_xpiece *one = sg && (own_row(sg->kind, sg->sync) || sg->per > 0.0) ? thread_span_end(&end) : NULL;
+        /* a cut in feed per revolution: the planner has said with its pieces that it stands alone (rev_alone). It is the move of this piece that follows the spindle from the next cycle on */
+        if (one && tp3_x3_own_table(&x3s) && span_gate_covers(end) && tp3_x3_let_go(&x3s) && one->p.sync == TP3_SYNC_VELOCITY) {
+            own_rev = one->p.iseq;
+            return 1;
         }
     } else if (ex.npc > 0) {
         const tp3_xpiece *q = &ex.pc[(ex.pc_head + ex.npc - 1) % TP3_MAX_PIECES];
@@ -1506,6 +1540,7 @@ static void own_section(void)
             (void)tp3_x3_take_back(&x3s, ex.x.s);
         }
     }
+    return 0;
 }
 
 /* ---- X3Ki: the drive stage ( and s.3.2). Everything from here to tpRunCycle runs only with x3_drive = 1: tpRunCycle calls x3_view_build and x3_drive_glue behind `if (x3_drive)`. ---- */
@@ -1911,7 +1946,7 @@ static int feed0_rt_hold(const TP_STRUCT *tp)
         return still;                               /* nothing queued: a program start with a slider at 0 is held */
     }
     sg = seg_of(iseq_done);
-    if (sg->sync == TC_SYNC_POSITION || sg->kind == TP3_IN_TAP) {
+    if (sg->sync == TC_SYNC_POSITION || sg->kind == TP3_IN_TAP || iseq_done == own_rev) {
         return 0;
     }
     return still || (sg->sync == TC_SYNC_NONE && net * sg->vplan < FEED_STAND);
@@ -2395,7 +2430,7 @@ int tpRunCycle(TP_STRUCT * tp, long period)
     publish_epoch();
     rev_ratio = -1.0;
     if (mot_status) {
-        const tp3_seg *rs = iseq_done < iseq_next && seg_of(iseq_done)->per > 0.0 ? seg_of(iseq_done) : NULL;     /* the move whose factor motion has stored for this cycle (x4_act_in) */
+        const tp3_seg *rs = iseq_done < iseq_next && seg_of(iseq_done)->per > 0.0 && iseq_done != own_rev ? seg_of(iseq_done) : NULL;     /* the move whose factor motion has stored for this cycle (x4_act_in) */
         rev_watch(rs ? rs->spindle : spin.spindle, period);
         if (rs) {       /* the tool that waits for "at speed" begins with the commanded speed */
             const int waits = rs->atspeed && iseq_done >= iseq_started && !spindles_at_speed();
@@ -2521,19 +2556,20 @@ int tpRunCycle(TP_STRUCT * tp, long period)
             ? qf->p.feed : sg->vel;
         spindle_status_t *sp = &mot_status->spindle_status[sg->spindle];
         if (pos_synced && pos_spindle != sg->spindle) pos_synced = 0;           /* a thread behind one on another spindle waits for the index of its own */
-        if (sg->sync == TC_SYNC_VELOCITY) {
-            feed = fabs(sp->spindleSpeedIn) * sg->upr;   /* G95: per revolution of the measured spindle */
+        const int follows = cur == own_rev;
+        if (sg->sync == TC_SYNC_VELOCITY || follows) {
+            feed = rev_measured(sg->spindle, period) * (follows ? sg->vel * sg->per : sg->upr);   /* G95: per revolution of the measured spindle */
         }
         vt = tp3_ovr_mul(feed, scale);          /* never above the exact feed x override */
         if (vt > tp->vLimit && (tp->vLimit > 0.0 || (sg->sync != TC_SYNC_POSITION && sg->kind != TP3_IN_TAP))) {
             vt = tp->vLimit;                    /* 0 stands still */
         }
-        in.feed_caps = 1;
+        in.feed_caps = !follows;                /* its feed word is that of the commanded speed, the spindle can be faster */
         in.feed_scale = scale;
         int hold = 0;
         /* Even before X3 runs, a checked unsupported row cannot arm
          * a spindle index, dispatch tap motion, or consume its IO. */
-        if (x3_drive && x4_nonstream_row(sg->kind, sg->sync) &&
+        if (x3_drive && (follows || x4_nonstream_row(sg->kind, sg->sync)) &&
             (x3s.st != TP3_X3_ST_IDLE || x2s.st == TP3_X2_ST_WAIT ||
              x2s.st == TP3_X2_ST_ACTIVE || x3s.gr_live)) {
             hold = 1;
@@ -2586,6 +2622,12 @@ int tpRunCycle(TP_STRUCT * tp, long period)
             hold = 1;
         } else {
             tp->spindle.waiting_for_atspeed = MOTION_INVALID_ID;
+            if (follows) {
+                in.sync_mode = 1;
+                in.spindle_revs = sp->spindleRevs;
+                in.spindle_speed = sp->spindleSpeedIn;
+                in.upr = sg->vel * sg->per;
+            }
         }
         if (sg->sync != TC_SYNC_POSITION) {
             pos_synced = 0;             /* stock: a move that is not a thread ends the sync */
@@ -2730,7 +2772,7 @@ int tpRunCycle(TP_STRUCT * tp, long period)
                 if (in.has_rev_floor) in.rev_floor -= TP3_S_FRAME;
                 x3s.frame_req = 0;
             }
-            if (x3_drive) own_section();
+            if (x3_drive && own_section()) in.v_target = 0.0;      /* the target above was made before the cut was let go: it begins with the next cycle, after its spindle (a thread is held in this cycle, too) */
             if (x3s.rebase_req && x3_drive) {   /* v28: a job transition closed the section: the executor moves to the next one here, BEFORE the drive glue hands it X3's rest (+0.0).
                                                  * through the ONE entry tp3_exec_section_enter (full successor preflight, then the shift); called every tick while the request is pending. WAIT (successor not
                                                  * published / sealed yet): the request stays 1, nothing shifts, X3's early rearm keeps the producer and the checker running. DONE / REJECT / FAULT end the request; a REJECT

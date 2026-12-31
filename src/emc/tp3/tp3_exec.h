@@ -159,7 +159,7 @@ static inline tp3_xstate tp3_exec_shown_state(const tp3_exec *ex)
 typedef struct {
     double v_target;                 /* path speed request; negative = reverse run (adaptive feed < 0) */
     int pause, abort;
-    int sync_mode, sync_keep;        /* 0 none, 1 velocity sync (G95), 2 position sync (G33); sync_keep: the thread is under way since its index, also while sync_mode is 0 */
+    int sync_mode, sync_keep;        /* 0 none, 1 velocity sync (a cut in feed per revolution that stands alone: v_target follows the spindle), 2 position sync (G33); sync_keep: the thread is under way since its index, also while sync_mode is 0 */
     double spindle_revs, spindle_speed, upr;   /* measured phase (rev), speed (rev/s), gear ratio */
     double angle;                              /* a thread: how far behind the index it starts, in turns (D word of G33 and G76) */
     /* P3.7 (zero = off): the pieces' programmed feed x feed_scale as look-ahead caps (target only); a reverse

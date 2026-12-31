@@ -770,11 +770,11 @@ static void remember(const tp3_chunk *c)
     }
 }
 
-/* the programmed feed of a move; of a thread : pitch x commanded spindle speed, set by realtime; none for
+/* the programmed feed of a move; of a thread : pitch x commanded spindle speed, set by realtime; the same of a cut in feed per revolution; none for
  * any other synchronized one (RT takes its speed from the spindle) */
 static double prog_feed(const tp3_intake *r)
 {
-    return r->sync && r->sync != TP3_SYNC_POSITION ? 0.0 : r->vel;
+    return r->sync && r->sync != TP3_SYNC_POSITION && !(r->canon_type & TP3_CT_PER_REV) ? 0.0 : r->vel;
 }
 
 /* queue one chunk starting in move iseq on [s, s + len) */
@@ -4691,6 +4691,50 @@ static int thread_ahead(const tp3_intake_ring *in, uint64_t cons, uint64_t prod)
     return elapsed(&since) >= TP3_PUB_GRACE;
 }
 
+/* a record of the intake as tp3_must_stop wants it, a line or an arc; 0 = it has no length */
+static int stop_move(const tp3_intake *r, tp3_bmove *m)
+{
+    memset(m, 0, sizeof *m);
+    m->canon_type = r->canon_type;
+    m->term_cond = r->term_cond;
+    m->atspeed = r->atspeed;
+    m->sync = r->sync;
+    m->spindle = r->spindle;
+    return (r->kind == TP3_IN_ARC ? tpnArcInit(&m->geom, &r->start, &r->end, &r->center, &r->normal, r->turn) : tpnLineInit(&m->geom, &r->start, &r->end)) == 0;
+}
+
+/* FEED PER REVOLUTION IN REALTIME. A straight cut that stands alone between two exact stops (roughing, facing, a groove) follows the spindle in every servo cycle: realtime plays it itself, as it does a thread (tp3_piece_own), and what follows the
+ * spindle is its speed, not its place. Steps made ahead would need the speed the spindle has 40 ms from now. A cut that runs into its neighbour (a contour) stays steps. 1 = it is such a cut, 0 = it is not, -1 = the move behind it has not come yet:
+ * the tool stands in front of the cut, so it can wait for that, but not when the end of the path is said, nor longer than TP3_PUB_GRACE (as thread_ahead) */
+static int rev_alone(const tp3_intake_ring *in, uint64_t cons, uint64_t prod, const tp3_intake *r)
+{
+    static struct timespec since;
+    static uint64_t seen = ~0ull;
+    const tp3_intake *q = &in->slot[(cons + 1u) % TP3_INTAKE_SLOTS];
+    tp3_bmove a, b;
+
+    if (!(r->canon_type & TP3_CT_PER_REV) || r->kind != TP3_IN_LINE || r->sync || kins_on || r->start.a != r->end.a || r->start.b != r->end.b || r->start.c != r->end.c
+            || r->start.u != r->end.u || r->start.v != r->end.v || r->start.w != r->end.w || !stop_move(r, &a)) {
+        return 0;
+    }
+    a.sync = pend.active && pend.bm.sync == TP3_SYNC_VELOCITY ? TP3_SYNC_VELOCITY : 0;      /* such a cut in front of it: what counts is the corner or the word between them, as at the end of that one, not the mark */
+    if (pend.active ? !tp3_must_stop(&pend.bm, &a) : rnx.on) {
+        return 0;
+    }
+    a.sync = 0;
+    if (cons + 1u != prod) {
+        return q->epoch != r->epoch || (stop_move(q, &b) && tp3_must_stop(&a, &b));
+    }
+    if (end_iseq_load() == prod) {
+        return 1;
+    }
+    if (seen != cons) {
+        seen = cons;
+        clock_gettime(CLOCK_MONOTONIC, &since);
+    }
+    return elapsed(&since) >= TP3_PUB_GRACE ? 0 : -1;
+}
+
 /* a feed line of the intake as run_fits wants it; 0 = it has no length */
 static int run_move(const tp3_intake *r, tp3_bmove *m)
 {
@@ -5470,9 +5514,13 @@ int main(int argc, char **argv)
                 if (r.epoch > epoch) {
                     break;              /* read the new epoch first */
                 }
-                if (!thread_ahead(in, cons, prod) || !run_ahead(in, cons, prod)) {
+                const int alone = rev_alone(in, cons, prod, &r);
+                if (alone < 0 || !thread_ahead(in, cons, prod) || !run_ahead(in, cons, prod)) {
                     waits = 1;
                     break;
+                }
+                if (alone) {
+                    r.sync = TC_SYNC_VELOCITY;      /* in this copy only: its speed follows the spindle, realtime plays it itself */
                 }
                 /* a move that cannot be planned is refused (C7): RT stops at the end of what is published, nothing is
                  * improvised, and it faults on the refusal chunk with a message; the program waits for an abort */

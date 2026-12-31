@@ -39,10 +39,12 @@ typedef struct {
     tpn_blend blend;                      /* BLEND */
 } tp3_piece;
 #define TP3_SYNC_POSITION 2            /* TC_SYNC_POSITION (../tp/tc_types.h), asserted in tp3mod.c */
-/* a piece whose place follows the spindle (a thread, G33): realtime plays it itself, no steps are calculated for it. An exact stop stands on both sides (tp3_must_stop) */
+#define TP3_SYNC_VELOCITY 1            /* TC_SYNC_VELOCITY, the same */
+/* a piece that realtime plays itself, no steps are calculated for it: its place follows the spindle (a thread, G33), or its speed does (a straight cut in feed per revolution that stands alone, tp3planner.c rev_alone). An exact stop stands on both
+ * sides (tp3_must_stop) */
 static inline int tp3_piece_own(const tp3_piece *p)
 {
-    return (p->kind == TP3_PIECE_LINE || p->kind == TP3_PIECE_BLEND || p->kind == TP3_PIECE_TAP) && p->sync == TP3_SYNC_POSITION;
+    return ((p->kind == TP3_PIECE_LINE || p->kind == TP3_PIECE_BLEND || p->kind == TP3_PIECE_TAP) && p->sync == TP3_SYNC_POSITION) || (p->kind == TP3_PIECE_LINE && p->sync == TP3_SYNC_VELOCITY);
 }
 
 typedef struct {

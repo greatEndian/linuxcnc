@@ -69,7 +69,7 @@ def idle():
     return s.interp_state == linuxcnc.INTERP_IDLE and s.queue == 0 and s.inpos
 
 
-def run(program, steps=()):
+def run(program, steps=(), lines=(CUT,)):
     """run a program; steps: (seconds behind the begin of the cut, what to do). The samples of the cut, 1 mm behind its begin and in front of its end, with the speed of the tool as last column"""
     c.mode(linuxcnc.MODE_AUTO)
     c.wait_complete()
@@ -89,7 +89,7 @@ def run(program, steps=()):
     hal.set_p("sampler.0.enable", "0")
     drain()
     check(hal.get_value("tp3mod.faults") == faults, "a fault")
-    rows = [tuple(b) + (math.hypot(b[X] - a[X], b[Z] - a[Z]) / T,) for a, b in zip(samples, samples[1:]) if b[LINE] == CUT]
+    rows = [tuple(b) + (math.hypot(b[X] - a[X], b[Z] - a[Z]) / T,) for a, b in zip(samples, samples[1:]) if b[LINE] in lines]
     way, at = 0.0, []
     for r in rows:
         way += r[-1] * T
@@ -99,15 +99,15 @@ def run(program, steps=()):
 
 
 def part_a():
-    """constant surface speed: at every moment the chip is as thick as programmed"""
+    """constant surface speed: at every moment the chip is as thick as programmed. A cut that stands alone follows the spindle in every servo cycle"""
     cut = run("face.ngc")
     check(cut[-1][TRUE] > 2.0 * cut[0][TRUE], "the spindle does not speed up")
     off = max((r[-1] / (0.2 * r[TRUE]) - 1.0 for r in cut), key=abs)
-    check(abs(off) < 0.04, "the chip is %+.1f %% off" % (100.0 * off))
+    check(abs(off) < 0.015, "the chip is %+.1f %% off" % (100.0 * off))
 
 
 def part_b():
-    """a very quick spindle, half as fast and back again: the tool is never slower or faster than the spindle was in the last moment"""
+    """a very quick spindle, half as fast and back again: the tool is never slower or faster than the spindle was in the last 20 ms"""
     hal.set_p("spindle-ramp.maxv", "100000")
     try:
         cut = run("turn.ngc", ((1.0, lambda: c.spindleoverride(0.5)), (2.5, lambda: c.spindleoverride(1.0))))
@@ -116,8 +116,8 @@ def part_b():
         hal.set_p("spindle-ramp.maxv", "3000")
     check(min(r[TRUE] for r in cut) < 26.0, "the spindle did not change its speed")
     for k, r in enumerate(cut):
-        near = [q[TRUE] for q in cut[max(0, k - 80):k + 6]]
-        check(0.09 * min(near) < r[-1] < 0.11 * max(near), "the tool goes %.3f mm/s, the spindle allows %.3f to %.3f" % (r[-1], 0.1 * min(near), 0.1 * max(near)))
+        near = [q[TRUE] for q in cut[max(0, k - 20):k + 1]]
+        check(0.097 * min(near) < r[-1] < 0.103 * max(near), "the tool goes %.3f mm/s, the spindle allows %.3f to %.3f" % (r[-1], 0.1 * min(near), 0.1 * max(near)))
 
 
 def part_c():
@@ -141,12 +141,20 @@ def part_d():
     check(max(abs(r[COMMANDED] * 2.0 * math.pi * r[X] / 150000.0 - 1.0) for r in cut) < 0.01, "in the cut the speed does not belong to X")
 
 
+def part_e():
+    """the same as part a in a contour, whose steps are made ahead for the speed the spindle will have"""
+    cut = run("contour.ngc", (), (CUT, CUT + 1, CUT + 2))
+    check(cut[-1][TRUE] > 2.0 * cut[0][TRUE], "the spindle does not speed up")
+    off = max((r[-1] / (0.2 * r[TRUE]) - 1.0 for r in cut), key=abs)
+    check(abs(off) < 0.05, "the chip is %+.1f %% off" % (100.0 * off))
+
+
 c.state(linuxcnc.STATE_ESTOP_RESET)
 c.state(linuxcnc.STATE_ON)
 c.home(-1)
 c.wait_complete()
 l.wait_for_home([1, 1, 0, 0, 0, 0, 0, 0, 0])
-for name, part in (("a", part_a), ("b", part_b), ("c", part_c), ("d", part_d)):
+for name, part in (("a", part_a), ("b", part_b), ("c", part_c), ("d", part_d), ("e", part_e)):
     try:
         part()
         print("part %s: ok" % name)

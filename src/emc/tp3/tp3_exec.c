@@ -1015,7 +1015,7 @@ void tp3_exec_tick(tp3_exec *ex, tp3_ring *ring, const tp3_inputs *in, tp3_trace
     if (sync_bad) {                                  /* P2.6 audit: invalid spindle inputs -> stop, counted; never divide */
         ex->sync_input_errors++; req = 0.0;
     } else if (in->sync_mode == 1) {
-        req = fabs(in->spindle_speed) * in->upr;
+        req = in->v_target;                          /* the caller has made it of the measured speed, the way per turn, the override and the slider */
     } else if (in->sync_mode == 2) {
         pause = 0;                                   /* stock: pause ignored during position sync */
         req = thread_speed(ex, in);

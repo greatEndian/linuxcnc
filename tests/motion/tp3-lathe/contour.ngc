@@ -1,0 +1,14 @@
+(a contour at constant surface speed: a line, an arc and a line without a corner between them)
+G21 G18 G90 G40 G49 G8
+G64 P0.01
+G0 X24 Z5
+G96 D3000 S150 M3
+G95 F0.2
+G0 X20 Z0
+G1 X10
+G2 X6 Z-4 R4
+G1 Z-12
+G0 X24
+G94 F200
+M5
+M2
