@@ -75,7 +75,7 @@ All your own lines stay. If `TPMOD` or `PLANNER_TYPE` is already there, change i
 | `[TP3]ANGULAR_TOLERANCE` | tolerance of the turning axes in degrees when the program gives no `E`. Without any, the axes stop at every corner where a turning axis changes its speed |
 | `[TP3]DISCREPANCY_TIME` | the discrepancy time of your safety system in milliseconds: how long it waits before it acts by itself. The axes begin to stop within 26 ms after motion has got a Stop or a Pause (27 ms with a servo period between 1.5 and 2 ms): first they give up their acceleration, then their speed. That is the lowest value; it stands in the example machines. Raise it if your safety system has a higher one: the motion stays the same. A lower one is refused at the start. It does not count for threads and taps, which follow the spindle, nor for the moves that LinuxCNC's own planner drives |
 | `[TP3]POLE` | `creep` (default): a move close past a pole of the kinematics runs as slowly as the joints need it; `refuse`: it is refused with a message |
-| `[TP3]AXIS_LIMITS` | `1` (default): where curves and corners set the speed, a part of the program keeps the limits of every single axis along the real path, not one common limit. It gets faster; path tolerance and limits stay. `0`: never. It needs a processor with AVX2 and FMA (most PCs since 2013) and a machine whose joints are its axes. |
+| `[TP3]AXIS_LIMITS` | `1` (default): where curves and corners set the speed, a part of the program keeps the limits of every single axis along the real path, not one common limit. It gets faster; path tolerance and limits stay. `0`: never. It needs a processor with AVX2 and FMA (which ones have them: front page, "The PC") and a machine whose joints are its axes. |
 | `[TP3]BLEND_SHAPE` | the curve of a rounding between two lines: `q7f` (default) and `h7` have no step in the jerk where they begin and end, `q5f` and `h5` none in the acceleration; `q7f` and `q5f` choose their length for each corner |
 | `[TP3]SHORT_LINES` | `1` (default): many short lines in X, Y and Z become one curve inside the tolerance. `0`: every corner is rounded on its own |
 | `[TP3]TANGENT_TOLERANCE` | how far the axes may leave the path where it has no corner but its curvature jumps (a line into an arc), in units of the machine; without the word it is the `P` of `G64` |
@@ -142,7 +142,7 @@ A report is public: everybody can read your INI file and your NC program. Look i
 New files with their SHA-256, then the files of LinuxCNC that were changed.
 
 ```
-1502c316c9cfb94e442fb1ac0545b42a52be50db805d780fb02ce985bd7c0790  .github/README.md
+16185f10bf298ea853f1161acc4aa596ef9f302052efa9b849d96976f22e52fe  .github/README.md
 20220d5f1ee41405914ee3f0a090b5bcb5abc53256417e1def121ebab1b739b3  .github/tp3/acceleration.png
 f1b4342cbed42493676967c90921950f32e966608c7eabe2956075e21043bfc7  .github/tp3/axis-limits.png
 6fa9a78f03ca41cc635a920784c4fb2764f0deec8cf5ed4949f5dacbe940f002  .github/tp3/corner-time.png
@@ -156,7 +156,7 @@ e78b64deaf6b46bf784fe37a145ace4f41afabcd7ed8f74ab20afcacc68f8c68  .github/tp3/je
 2d819ba356bcab3364ca565a7854e37d3ac5d632dfb06a63226386f3d9c93873  .github/tp3/three-setups.png
 35851c69117b82aa763c0bd9625a1d4248108c4a896e268a7c292ee7929920a9  .github/tp3/tolerance.png
 d75bb180aca916737fbcb21c6fb9880e7511895addb8c42606004b0f774612a3  .github/tp3/which-jerk.png
-847899635bf710dade43ebc53426922bb35a807efe3ade536c0ecef080c6d3d8  KNOWN-ISSUES-tp3.md
+3c9ed33c69861906f54fc4a8897817edb7ace5d672262a159307868a03011530  KNOWN-ISSUES-tp3.md
 051df3e31d65ebc1bb9fcc4534e4ded3f9da5ff50e90f4dfe78094f94c150bbf  configs/sim/axis/axis_mm_tp3.ini
 f46af818d5dc6c6715f0936ac243fab7ae154d9e78592a1bc849fdf690e767a8  configs/sim/axis/axis_mm_tp3_servo.ini
 cd9a3c53b5118143e777c4a4008a5d7d6ccc564b0335110ae974bd8301b7ff25  configs/sim/axis/vismach/5axis/table-rotary-tilting/xyzac-trt-tp3.ini

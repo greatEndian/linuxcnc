@@ -13,7 +13,7 @@ It stands on the work of others. LinuxCNC comes from its many authors. Parts of 
 
 | Update | What it brought |
 |---|---|
-| 5 | On a lathe the feed per revolution follows the spindle while its speed changes, also with fast spindles, and on rapid moves the spindle gets the speed of the next cut at once. A limit that is lowered while a program runs no longer ends the program. 18 servo periods from 100 µs to 2 ms driven on the real clock without a missed cycle |
+| 5 | On a lathe the feed per revolution follows the spindle while its speed changes, also with fast spindles, and on rapid moves the spindle gets the speed of the next cut at once. When a limit is lowered while a program runs, the axes stop on the path and the program goes on; only where that is not possible from this place it still ends. 18 servo periods from 100 µs to 2 ms driven on the real clock without a missed cycle |
 | 4 | Behind an error the next program starts, LinuxCNC need not be closed. A program that ends in a chain of very short moves reaches its end. The graphs for every setting |
 | 3 | `G64 R3` switches back to tp3. On a slow PC the planner takes less computing time by itself. No crawl with an old machine file. At feed 0 a program waits as long as you like |
 | 2 | A dragged slider is taken over evenly. Real drives stay off until the PC is ready for them |
@@ -120,7 +120,7 @@ With short lines a larger tolerance saves the most time up to about 0.02 mm. In 
 
 ### Every axis up to its own limit
 
-With `[TP3]AXIS_LIMITS = 1` (the default) every axis is used up to its own limit along the real path, not one common limit for all. It needs a machine without kinematics and a processor with AVX2 and FMA, which most PCs have since 2013:
+With `[TP3]AXIS_LIMITS = 1` (the default) every axis is used up to its own limit along the real path, not one common limit for all. It needs a machine without kinematics and a processor with the instructions AVX2 and FMA (which ones have them: [The PC](#the-pc)):
 
 ![Extra machining time without limits axis by axis](tp3/axis-limits.png)
 
@@ -157,9 +157,9 @@ At constant surface speed (`G96`) the spindle changes its speed all the time whi
 
 ![The largest error of one turn for four spindle ramps, before and since update 5](tp3/lathe-ramps.png)
 
-- **On rapid moves** the spindle gets the speed of the next cut at once, not the one of where the tool is just now. So the axes wait less in front of the cut, and a move far out no longer slows the spindle down.
+- **On rapid moves** the spindle already goes to the speed that the next cut needs. Before, its speed followed the diameter at which the tool was at that moment. So the axes wait less in front of the cut, and a move far out no longer slows the spindle down.
 - **What it needs:** the measured speed at `spindle.N.speed-in`, in revolutions per second, and `spindle.N.at-speed`. In front of every cut that begins behind a rapid move, a start of the spindle or a new speed the axes wait for `at-speed`, as in LinuxCNC. Inside a cut nothing can wait; there the feed follows.
-- **A sudden new speed** (the spindle override moved in one step): nobody can know how fast the spindle will follow before it begins. In our tests a turn was then up to 5 % off, for about 0.05 s. When the drive of the spindle was switched off and on again in the cut, it was up to 24 %.
+- **A sudden new speed** (the spindle override moved in one step): nobody can know how fast the spindle will follow before it begins. In our tests the tool then went up to 5 % too far or not far enough in one turn, for about 0.05 s. When the drive of the spindle was switched off and on again in the cut, it was up to 24 %.
 - **The measured speed is 0 or no number:** the tool stands.
 - **How far down the surface speed can hold** depends on the spindle alone. Facing with 200 m/min and `F0.25`, a spindle that gains 2,000 rev/min per second keeps up down to a diameter of about 26 mm, one with 6,000 rev/min per second down to about 18 mm. Below that the surface speed falls, but the chip stays even.
 
@@ -196,6 +196,7 @@ At a change between the two the axes stand for a moment. Probing, locking turnin
 ## The PC
 
 - Debian 12 or 13 on a 64 bit PC with four processor cores or more. `scripts/tp3-install` installs the packages that the build needs and builds LinuxCNC in one folder.
+- **Processor:** tp3 runs on every 64 bit PC. One function, every axis up to its own limit, also needs the instructions **AVX2 and FMA**. Most desktop processors since 2015 have them, and small PCs with an N95 or N100. Small PCs with a J1900, J4125 or N5105 and most Celeron and Pentium processors from before the end of 2020 do not: there one common limit along the path counts, and everything else works the same. `grep -c -w avx2 /proc/cpuinfo` prints 0 when they are missing.
 - Servo periods from 62.5 µs to 2 ms, see the table below.
 - On a slow PC the planner takes less computing time by itself. A dense program then lasts a little longer. With only two processor cores (simulation) 27 programs took 0.4 % longer on average, 8 % in the worst case, and the motion is less smooth.
 - `scripts/tp3-machine-setup` prepares a PC for realtime. It shows its plan first and can take everything back. `scripts/tp3-machine-check` says what is missing.
@@ -210,7 +211,7 @@ At a change between the two the axes stand for a moment. Probing, locking turnin
 | 1, 1.05, 1.25, 1.5, 1.75 and 2 ms | clean | to the end |
 
 *Clean:* two programs (`adaptive-milling`, `slot-around-a-cylinder`), 109 s of motion at every period, no fault, no step refused, no servo cycle missed. Driven with update 5 on one PC with a realtime kernel and simulated axes.
-*To the end:* five programs of [`nc_files/tp3`](../nc_files/tp3/README.md) each, and no step refused.
+*To the end:* five programs in a simulator that works out the motion without LinuxCNC and without a real clock: `adaptive-milling`, `fine-spiral`, `slot-around-a-cylinder` and `arcs-and-lines` from [`nc_files/tp3`](../nc_files/tp3/README.md), and the first 20 s of `3D_Chips`. No step was refused.
 A program takes nearly the same time at every period. Only very short lines (`fine-spiral.ngc`, 0.1 mm) take 2 % less time below 0.5 ms, and 4 to 9 % more from 1.75 ms up.
 
 ## Try it
