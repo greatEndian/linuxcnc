@@ -90,7 +90,7 @@ All your own lines stay. If `TPMOD` or `PLANNER_TYPE` is already there, change i
 | `M54 P1`, `P2`, `P0` | with cutter compensation the feed on arcs is that of the cutting edge: all arcs, inside arcs only, off |
 | `G33 D`, `G76 D` | start angle of a thread in degrees, for several starts |
 | `G96` | constant surface speed. On rapid moves (`G0`) the spindle gets the speed of the place where they lead, up to eight moves ahead, as soon as the first one begins; in a cut the speed belongs to X, as in LinuxCNC. LinuxCNC's own planner (`G64 R0` to `R1`) follows X on rapid moves too |
-| `G95` | feed per revolution. It needs the measured speed at `spindle.N.speed-in`, in revolutions per second. A straight cut that stands alone between two stops follows it in every servo cycle, with limited jerk. In a contour tp3 works the motion out ahead, so it uses the speed that the spindle will have when a step is driven: the measured one, carried on by 39 ms, always between the measured and the commanded speed. In these moves `OVERRIDE_PERIOD` does not count, a changed speed is taken over every 8 ms |
+| `G95` | feed per revolution. It needs the measured speed at `spindle.N.speed-in`, in revolutions per second. A straight cut that stands alone between two stops follows it in every servo cycle, with limited jerk. In a contour tp3 works the motion out ahead, so it uses the speed that the spindle will have when the tool gets there: the measured one, carried on by 39 ms, always between the measured and the commanded speed; a changed speed of the spindle is taken over every 8 ms. `OVERRIDE_PERIOD` does not count in moves with `G95` |
 
 ## Prepare a PC
 
@@ -142,7 +142,7 @@ A report is public: everybody can read your INI file and your NC program. Look i
 New files with their SHA-256, then the files of LinuxCNC that were changed.
 
 ```
-d4cb94b8ba1f830619159c312de7cf59a22f8fc579fd70f48709b4aa9ef079dd  .github/README.md
+e941e630467485df8e826a895991d7a205f3a42365e61963679df1a6c4a2574f  .github/README.md
 20220d5f1ee41405914ee3f0a090b5bcb5abc53256417e1def121ebab1b739b3  .github/tp3/acceleration.png
 f1b4342cbed42493676967c90921950f32e966608c7eabe2956075e21043bfc7  .github/tp3/axis-limits.png
 6fa9a78f03ca41cc635a920784c4fb2764f0deec8cf5ed4949f5dacbe940f002  .github/tp3/corner-time.png
@@ -157,7 +157,7 @@ e133caee19e307ff1ac4ac4796a87db6942d9e160e388b2c1d1ef0d69006f1cf  .github/tp3/la
 2d819ba356bcab3364ca565a7854e37d3ac5d632dfb06a63226386f3d9c93873  .github/tp3/three-setups.png
 35851c69117b82aa763c0bd9625a1d4248108c4a896e268a7c292ee7929920a9  .github/tp3/tolerance.png
 d75bb180aca916737fbcb21c6fb9880e7511895addb8c42606004b0f774612a3  .github/tp3/which-jerk.png
-282b317e96d662152c81c552b9824e2caed5f652783497c06db0ed9a1549f2f4  KNOWN-ISSUES-tp3.md
+722918a3aad0b01da4d2d8c2845f8b4cf2e7e1ad04e1b422529637cce5f672d7  KNOWN-ISSUES-tp3.md
 051df3e31d65ebc1bb9fcc4534e4ded3f9da5ff50e90f4dfe78094f94c150bbf  configs/sim/axis/axis_mm_tp3.ini
 f46af818d5dc6c6715f0936ac243fab7ae154d9e78592a1bc849fdf690e767a8  configs/sim/axis/axis_mm_tp3_servo.ini
 cd9a3c53b5118143e777c4a4008a5d7d6ccc564b0335110ae974bd8301b7ff25  configs/sim/axis/vismach/5axis/table-rotary-tilting/xyzac-trt-tp3.ini

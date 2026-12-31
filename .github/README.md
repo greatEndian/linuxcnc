@@ -13,7 +13,7 @@ It stands on the work of others. LinuxCNC comes from its many authors. Parts of 
 
 | Update | What it brought |
 |---|---|
-| 6 | On a lathe a straight cut with `G95` follows the measured speed of the spindle in every servo cycle, also when it changes suddenly: the largest error of one turn fell from 5 to 0.4 % when the override is moved in one step, and from 24 to 2 % when the drive of the spindle goes off and on |
+| 6 | On a lathe a straight cut with `G95` follows the measured speed of the spindle in every servo cycle, also when it changes suddenly: the largest error of one turn fell from 5 to 0.4 % when the override is moved in one step, and from 14 to 1 % when the drive of the spindle goes off and on (the graph under "Lathes"; in the worst of all tests from 24 to 2 %) |
 | 5 | On a lathe the feed per revolution follows the spindle while its speed changes, also with fast spindles, and on rapid moves the spindle gets the speed of the next cut at once. When a limit is lowered while a program runs, the axes stop on the path and the program goes on; only where that is not possible from this place it still ends. 18 servo periods from 100 µs to 2 ms driven on the real clock without a missed cycle |
 | 4 | Behind an error the next program starts, LinuxCNC need not be closed. A program that ends in a chain of very short moves reaches its end. The graphs for every setting |
 | 3 | `G64 R3` switches back to tp3. On a slow PC the planner takes less computing time by itself. No crawl with an old machine file. At feed 0 a program waits as long as you like |
@@ -154,7 +154,7 @@ Behind every step a complete stop is stored:
 
 At constant surface speed (`G96`) the spindle changes its speed all the time while the tool goes to a smaller diameter. With `G95` the feed has to go with it, or the chip gets thicker and thinner.
 
-**A straight cut that stands alone** (facing, roughing, a groove, drilling: the tool stands in front of it and behind it) follows the measured speed of the spindle in every servo cycle since update 6, as with LinuxCNC's own planner, but with limited jerk. So a sudden change is no problem there: the spindle override moved in one step, or the drive of the spindle off and on again.
+**A straight cut that stands alone** (facing, roughing, a groove, drilling: the tool stands in front of it and behind it) follows the measured speed of the spindle in every servo cycle since update 6, as with LinuxCNC's own planner, but with limited jerk. So it also follows a sudden change, as far as the jerk limit of the machine allows it: the spindle override moved in one step, or the drive of the spindle off and on again.
 
 ![A cut follows the spindle in every servo cycle: override moved in one step, drive of the spindle off and on](tp3/lathe-sudden.png)
 
