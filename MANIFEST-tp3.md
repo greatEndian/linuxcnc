@@ -26,6 +26,8 @@ Five things tp3 does not drive: probe moves (`G38.2` to `G38.5`), a rotary axis 
 
 ## Build and start
 
+Step by step, with pictures: [`GUIDE-tp3.md`](GUIDE-tp3.md). In short:
+
 On Debian 12 or 13, on a 64 bit PC. The commands install the packages that the build needs. LinuxCNC itself is not installed: it stays in the one folder `linuxcnc-tp3` and is started from there. About 1.3 GB are downloaded; have 5 GB of free disk space. If the answer is `sudo: command not found`, type as root `apt install sudo`, then `adduser YOURNAME sudo`, and log in again. On other processors, and with RTAI, this branch builds LinuxCNC without tp3.
 
 ```
@@ -145,13 +147,15 @@ A report is public: everybody can read your INI file and your NC program. Look i
 New files with their SHA-256, then the files of LinuxCNC that were changed.
 
 ```
-b96c9d6772cf9c17c0da9b076fa31b40dd4fb4750f153fd0d10e7d6458a30f20  .github/README.md
+88ff5f3e5b362978f773b0574f246e513669029ea6548c755a4ccf7fb04b2030  .github/README.md
 20220d5f1ee41405914ee3f0a090b5bcb5abc53256417e1def121ebab1b739b3  .github/tp3/acceleration.png
 f1b4342cbed42493676967c90921950f32e966608c7eabe2956075e21043bfc7  .github/tp3/axis-limits.png
 9aa4230ab1ad243a56d3eeb6c1ce370a9bc32ceb1d29b2b2292a605fee66d9af  .github/tp3/calm-curves.png
 6fa9a78f03ca41cc635a920784c4fb2764f0deec8cf5ed4949f5dacbe940f002  .github/tp3/corner-time.png
 b28214638f146a031ab879e583909f85b100f7130523c36d70d299b705c1801f  .github/tp3/corner-words.png
 79c93c68d380f1968e9e5ee44258200a8717fa5ec2d764aa7b59c3b6ba7dc39e  .github/tp3/feed.png
+f043c34483fc5bb8beece25714ad93ff014e2ee855076883c6c48320e7ff63e4  .github/tp3/first-program.png
+1a9e4a021f88886fa9b97fa29969bea01d7e4221cb83e57506bf2d64a01febd5  .github/tp3/how-it-works.png
 db27a2d8f6c2644b19e864a05790d76fe6b61a1ec4c1fc8d849ebb38bbd922b4  .github/tp3/jerk-and-tolerance.png
 e78b64deaf6b46bf784fe37a145ace4f41afabcd7ed8f74ab20afcacc68f8c68  .github/tp3/jerk.png
 6a7fc0765a5c90ec1c93dc3a02b98f704c0d763742154b175b0b5ac7b78ced3b  .github/tp3/lathe-chip.png
@@ -161,7 +165,9 @@ b509b6b337fc06bd778cb09e85f08d9866b098be5483f11df788df23ae598a35  .github/tp3/se
 9161453c343fd04deef231dd909e52dd4be627f7d0716a46815e54095870fb12  .github/tp3/stored-stop.png
 2d819ba356bcab3364ca565a7854e37d3ac5d632dfb06a63226386f3d9c93873  .github/tp3/three-setups.png
 35851c69117b82aa763c0bd9625a1d4248108c4a896e268a7c292ee7929920a9  .github/tp3/tolerance.png
+87a05dee7dd28db5fc1fa9d28965be12139b98f3531fe4a69f11749f84d8017d  .github/tp3/what-is-normal.png
 d75bb180aca916737fbcb21c6fb9880e7511895addb8c42606004b0f774612a3  .github/tp3/which-jerk.png
+1847cbaf1fd05e57957d09320387e96fffe7c79d391809d266b33e856730e725  GUIDE-tp3.md
 c2e0434484eca4f5dc99a1780a98fcb025ae93c4f6887b7c7d11b94b423fb95d  KNOWN-ISSUES-tp3.md
 9a446faaa1d99f67298cb593ab07954c4e83be05f062f7139e1752f546f9e6d4  configs/sim/axis/axis_mm_tp3.ini
 34933fb7f8e273a1b08915230dcba194df526de74c223e649696e84b97abdf47  configs/sim/axis/axis_mm_tp3_servo.ini

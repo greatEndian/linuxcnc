@@ -7,7 +7,9 @@ It stands on the work of others. LinuxCNC comes from its many authors. Parts of 
 
 > **Simulation only.** tp3 has never moved a real machine. Do not connect it to one. This is a test version, and we want to hear what goes wrong.
 
-[Build and start](#try-it) | [What is new](#what-is-new) | [Which setting does what](#which-setting-does-what) | [Lathes](#lathes) | [Servo periods](#the-pc) | [All words in detail](../MANIFEST-tp3.md) | [Known issues](../KNOWN-ISSUES-tp3.md)
+**New here?** [tp3 step by step](../GUIDE-tp3.md) leads you from an empty PC to your own program. It shows at every step what you should see.
+
+[Step by step](../GUIDE-tp3.md) | [Build and start](#try-it) | [What is new](#what-is-new) | [Which setting does what](#which-setting-does-what) | [Lathes](#lathes) | [Servo periods](#the-pc) | [All words in detail](../MANIFEST-tp3.md) | [Known issues](../KNOWN-ISSUES-tp3.md)
 
 ## What is new
 
@@ -260,11 +262,13 @@ cd ~/linuxcnc-tp3
 linuxcnc configs/sim/axis/axis_mm_tp3.ini
 ```
 
-Eight tests of our own show whether everything works on your PC. They take about seven minutes; close LinuxCNC first:
+Nine tests of our own show whether everything works on your PC. They take about eight minutes; close LinuxCNC first:
 
 ```
 runtests tests/motion/tp3-*
 ```
+
+Every step with pictures, and what to do when something is not right: [tp3 step by step](../GUIDE-tp3.md).
 
 Your own simulated machine needs three lines in its INI file:
 
