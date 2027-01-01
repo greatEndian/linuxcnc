@@ -221,6 +221,32 @@ static int within(const tp3_run *r, double s, double h)
     return beside(r, s, h, &d) <= RUN_USE;
 }
 
+/* is the width *h enough at the point at the end of line j? 1 = yes: the average is easy with it and with every wider one that the points and the tolerance allow, and *h becomes the widest of them. A wider
+ * average reaches farther: where it is not easy there are corners near the point that need a wide average, and by RUN_SLOPE a narrow width here would take it from them (three points in a row on a path
+ * of rounded coordinates). Where all of them are easy the path is as good as straight, the wide average lies on it, and the pieces, which are as long as the average is wide, are not one line each.
+ * 0 = no, -1 = more lines are needed to say */
+static int enough(const tp3_run *r, unsigned j, double s, double *h, double v)
+{
+    double x, best = *h;
+    if (!calm(r, s, best, v)) {
+        return 0;
+    }
+    for (x = RUN_UP * best; x <= r->reach && at(r, s + 1.5 * x) - j <= TP3_RUN_SIDE && j - at(r, s - 1.5 * x) <= TP3_RUN_SIDE; x *= RUN_UP) {
+        if (s + 1.5 * x > known(r)) {
+            return -1;
+        }
+        if (!within(r, s, x)) {
+            break;
+        }
+        if (!calm(r, s, x, v)) {
+            return 0;
+        }
+        best = x;
+    }
+    *h = best;
+    return 1;
+}
+
 /* the half width at the point at the end of line j. 0: more lines are needed for it */
 static int width_at(tp3_run *r, unsigned j)
 {
@@ -248,7 +274,8 @@ static int width_at(tp3_run *r, unsigned j)
             tp3_run_stats.tries++;
         } while (++i < 100 && !within(r, s, h));
     } else {
-        while (!calm(r, s, h, v)) {
+        int e;
+        while ((e = enough(r, j, s, &h, v)) == 0) {
             double x = h;
             for (; f > RUN_FINE; f = sqrt(f)) {
                 x = f * h;
@@ -267,6 +294,9 @@ static int width_at(tp3_run *r, unsigned j)
                 break;
             }
             h = x;
+        }
+        if (e < 0) {
+            return 0;
         }
     }
     l->a = h;
