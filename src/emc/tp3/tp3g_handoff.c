@@ -2,6 +2,7 @@
 #include <string.h>
 #include <math.h>
 #include "tp3g_handoff.h"
+#include "tp3g_axis.h"
 
 static const char *const ho_text[TP3G_HO_NCODES] = {
     "ok",
@@ -229,7 +230,7 @@ int tp3g_ho_secin(const tp3g_ho_job *j, tp3g_secin *in)
     in->maxsteps = TP3G_S7_UNBOUNDED;
     in->use_latch = 1;
     in->smooth = 1;
-    in->period = 24;
+    in->period = tp3g_stop_n;
     in->composed = 1;
     in->rowF = j->rowF;                 /* the fold happens in tp3g_run_section only */
     in->ovr = 1.0;                      /* the pilot's 100 % */

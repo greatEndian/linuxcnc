@@ -3443,6 +3443,8 @@ static int q_drain_one(run_t *r)
 #define WORK_MOST 0.90
 #define WORK_BACK 0.80                  /* more work comes back when it has fitted into this part for 2 s without a break */
 int tp3_prod_shared;                    /* see tp3_prod.h */
+int (*tp3_prod_stop_every)(void);       /* see tp3_prod.h */
+static int stop_steps(void) { return tp3_prod_stop_every && tp3_prod_stop_every() ? 1 : tp3g_stop_n; }  /* a braking track is calculated behind every so many steps */
 static struct { double all, axis, units, ms; } work;            /* CPU time of this thread, ns; ns and units of tp3g_axis.c; motion, ms */
 static int work_ax[2];                  /* the run of this generator has limits axis by axis */
 static int work_less;                   /* the step: 0 all of the work, 1 and 2 less (tp3g_axis_work) */
@@ -3486,6 +3488,7 @@ static void work_batch(const run_t *r, long long cpu)
 static int publish_queued(run_t *r)
 {
     int why = 0;
+    if (work_ax[r == &gens[1].r]) tp3g_axis_stops(stop_steps());       /* a changed pin counts from the next block on; without the axis limits from the next run of the generator on */
     r->qm_why = QM_NA;                  /* set by q_may when it is asked */
     r->bt_end = now_clk(CLOCK_MONOTONIC);
     pgap_mark_t pm;                     /* thread CPU time and switch counts at the window start */
@@ -5044,18 +5047,20 @@ next_frame:
         return;
     }
     in.ax = NULL;
+    in.period = stop_steps();
     work_ax[view_of(r)] = 0;
     if (publish && run_axes(r) && ax_drives(r)) {        /* limits axis by axis: a stop of its own behind every step */
         in.ax = tp3g_axis_of(view_of(r));
         in.period = 1;
         in.composed = in.smooth = 0;
         work_ax[view_of(r)] = 1;
+        tp3g_axis_stops(stop_steps());
         tp3g_axis_begin(in.ax, &ax_lim, ax_row, r, tp3g_axis_words(tp3g_p17_period_ns));
         if (!moving) work_cpu = 0;
     }
     if (r->open) {                      /* the table of this run grows with the planner */
         in.grow = open_grow;            /* with limits axis by axis the generator has blocks of one step; how far the rows are asked for ahead stays */
-        in.growctx = r; in.growclosed = &r->gclosed; r->block = tp3g_decl_n(in.ax ? OPEN_BLOCK : in.period); if (!go_on) { r->in_g = (long long)r->x4g0 + 1; }
+        in.growctx = r; in.growclosed = &r->gclosed; r->block = OPEN_BLOCK; if (!go_on) { r->in_g = (long long)r->x4g0 + 1; }
         if (!r->view) leg_begin(r, j->origin);
         in.wingrow = tp3g_win_grow;
         if (!go_on) { r->at_rest = r->view ? r->drive - r->lo : 1; in.n = open_grow(r, 0, r->view ? start : in.x0); r->at_rest = 0; }    /* the first rows to drive on: one beyond the row where it stands, or the whole closed job */
@@ -5113,6 +5118,12 @@ next_frame:
         r->fr_due = r->gen_stop = r->fgen = 0;
         r->view = go_on = 1;
         goto next_frame;
+    }
+    if (in.ax) {
+        tp3g_axis_counts k;
+        tp3g_axis_counters(in.ax, &k);
+        fprintf(TP3G_ERR, "tp3_prod: AXIS_SUM sid %llu pairs %ld steps %ld held %ld shorter %ld refused %ld none %ld; simple %ld brake %ld along %ld less %ld land %ld; tries %ld solves %ld judged %ld refused by the judge %ld\n",
+                (unsigned long long)r->sid, k.found, k.steps, k.held, k.shorter, k.refused, k.none, k.simple, k.brake, k.along, k.less, k.land, k.tries, k.solves, k.judged, k.judge_refused);
     }
     if (r->open && r != &spare->r) fprintf(TP3G_ERR, "tp3_prod: REACH_SUM sid %llu blocks %ld stops_near_the_end %ld intake_slower %ld rows %d driven %d stands %ld\n", (unsigned long long)r->sid, r->rs_n, r->rs_near, r->rs_rate, j->n, r->drive, stands);
     if (!moving) { tp3g_s7_pump = NULL; tp3g_s7_ck = NULL; }

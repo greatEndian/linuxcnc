@@ -2203,7 +2203,7 @@ static int s7_p17_ok(int site, long c, const tp3g_tok *t, int m, char *why, size
     return 0;
 }
 
-/* limits axis by axis: a stored stop was judged word for word. Words a fit has rewritten since are judged again: by the judge of the axes, and by the rule for prompt stops as the checker asks it (from 23 ms on, with
+/* limits axis by axis: a stored stop was judged word for word. Words a fit has rewritten since are judged again: by the judge of the axes, and by the rule for prompt stops as the checker asks it (from tp3g_stop_n - 1 ms on, with
  * the rows from its cell ck at the step end to the one in which the stop ends); refused, the judged words stay */
 static int s7_fin_axes_ok(s7 *S, long ck, const double w[3], const tp3g_tok *t, int m)
 {
@@ -2232,7 +2232,7 @@ static int s7_fin_axes_ok(s7 *S, long ck, const double w[3], const tp3g_tok *t, 
             break;
     }
     chk_p2_axes = 1;
-    prompt = chk_p2_tick(cell, nc, w[0], w[1], w[2], wd, (uint32_t)m, 23 * CHK_P2_T) == CHK_P2_OK;
+    prompt = chk_p2_tick(cell, nc, w[0], w[1], w[2], wd, (uint32_t)m, (tp3g_stop_n - 1) * CHK_P2_T) == CHK_P2_OK;
     chk_p2_axes = 0;
     return prompt && tp3g_axis_ok(S->ax, w, NULL, 0, w, pc, m);
 }
@@ -4655,17 +4655,21 @@ static int s7_axis(s7 *S, const tp3g_s7rec *rec, tp3g_s7rec *got, double *ap, in
     const double st[3] = { S->x, S->v, S->a };
     tp3g_pc p;
     double ss[4];
+    int rc;
 
     *ok = 0;
     if (tp3g_s7_pump)
         tp3g_s7_pump();                                             /* publish queued batches between the searches */
-    if (!tp3g_axis_find(S->ax, S->c, st, rec->pc, rec->n, S->in->tab->s1end, !S->in->tab->open, &p.j, got->pc, TP3G_SS_RECP, &got->n))
-        return 0;
-    *ap = S->a + p.j * TP3G_T;
-    tp3g_step_state(S->x, S->v, S->a, *ap, ss);                     /* the step as the commit of the loop writes it */
-    p.j = ss[3];
-    p.h = TP3G_T, TP3G_PO(p);
-    return s7_axis_words(S, &p, ss, got, ok);
+    do {                                                            /* refused words of a block: once more with half its steps */
+        if (!tp3g_axis_find(S->ax, S->c, st, rec->pc, rec->n, S->in->tab->s1end, !S->in->tab->open, &p.j, got->pc, TP3G_SS_RECP, &got->n))
+            return 0;
+        *ap = S->a + p.j * TP3G_T;
+        tp3g_step_state(S->x, S->v, S->a, *ap, ss);                 /* the step as the commit of the loop writes it */
+        p.j = ss[3];
+        p.h = TP3G_T, TP3G_PO(p);
+        rc = s7_axis_words(S, &p, ss, got, ok);
+    } while (!rc && !*ok && tp3g_axis_less(S->ax));
+    return rc;
 }
 
 /* from this rest on the rows drive, as in an ordinary job: no pair was found from it. What obeys the rows obeys every axis */

@@ -62,6 +62,7 @@
 #include "tp3_nrt_affinity.h"
 #include "tp3_ini_period.h"
 #include "tp3_log.h"
+#include "tp3g_axis.h"
 #include "tp3g_intake.h"                /* the chunk -> one native generator cell, behind -g only */
 #include "tp3g_cells.h"                 /* behind -G only: the section wire (tp3g_secwire.h), the hand-off (tp3g_handoff.h) and the cell codes;
                                          * before tp3_prod.h, which declares tp3_prod_post_job only after tp3g_handoff.h */
@@ -116,7 +117,9 @@ static _Atomic uint64_t plq_at;
 static _Atomic int plq_errno;
 static _Atomic int plq_pin_off;         /* hal_exit has run: no more pin stores (an abandoned writer may still wake up) */
 /* the planner's pins ( tp3planner.fallbacks, tp3planner.publog-stopped), read-only like tp3mod's counters */
-static struct { hal_sint_t fallbacks; hal_sint_t publog_stopped; hal_real_t reserve; } *plpins;
+static struct { hal_sint_t fallbacks; hal_sint_t publog_stopped; hal_real_t reserve; hal_bool_t stop_every; } *plpins;
+static int stop_every_ini;              /* [TP3]STOP_EVERY, the value the pin starts with */
+static int pin_stop_every(void) { return hal_get_bool(plpins->stop_every); }
 /* F3: NO stdio call and no formatting in the planning, publish or heartbeat path. What that path has to say is a record in the logger's ring
  * (code + numbers), printed by the logger thread; a full ring drops the record and counts it */
 enum { LM_EMPTY = 1, LM_TURNS, LM_UNSUP, LM_ZERO, LM_LIMITS };
@@ -5246,16 +5249,25 @@ int main(int argc, char **argv)
             pole_refuse = txt[0] == 'r';
         }
     }
-    {   /* [TP3]DISCREPANCY_TIME, in ms: the discrepancy time of the safety system. After a Stop or a Pause the stored stop begins at most 23 ms behind the step it is taken from (stop period: 24 steps of 1 ms). With the servo cycle that reads the request and the one whose output changes first that is 26 ms at most, 27 ms with a servo period between 1.5 and 2 ms. Less cannot be kept and is refused, more changes nothing */
+    {   /* THE STOP PERIOD, from [TP3]DISCREPANCY_TIME: how long the safety system waits before it acts by itself. And [TP3]STOP_EVERY: one braking track behind every step (not given, or PERIOD), or one for every such period (DISCREPANCY) (tp3_ini_period.h) */
         const char *ini = getenv("INI_FILE_NAME");
-        const double least = x3_period_ns > 1500000u && x3_period_ns < 2000000u ? 27.0 : 26.0;      /* 23 ms and two servo periods where the period does not fit the steps of 1 ms */
-        double d = 0.0;
-        char txt[64];
-        if (ini && *ini && iniFindString(ini, "DISCREPANCY_TIME", "TP3", txt, sizeof txt) == 0
-                && (iniFindDouble(ini, "DISCREPANCY_TIME", "TP3", &d) != 0 || !isfinite(d) || d < least - 1e-9)) {
-            fprintf(stderr, "tp3planner: [TP3]DISCREPANCY_TIME = %s cannot be kept: a stop begins up to %g ms after it was asked for. That is the lowest value with this SERVO_PERIOD\n", txt, least);
+        double least;
+        char txt[64] = "";
+        tp3g_stop_n = tp3_ini_stop_steps(x3_period_ns, &least);
+        stop_every_ini = tp3_ini_stop_every();
+        if (tp3g_stop_n < 1) {
+            if (ini && *ini) (void)iniFindString(ini, "DISCREPANCY_TIME", "TP3", txt, sizeof txt);
+            fprintf(stderr, "tp3planner: [TP3]DISCREPANCY_TIME = %s cannot be kept: a time in ms, at least %g with this SERVO_PERIOD\n", txt, least);
             return 1;
         }
+        if (stop_every_ini < 0) {
+            if (ini && *ini) (void)iniFindString(ini, "STOP_EVERY", "TP3", txt, sizeof txt);
+            fprintf(stderr, "tp3planner: [TP3]STOP_EVERY = %s must be DISCREPANCY or PERIOD\n", txt);
+            return 1;
+        }
+        tp3_log_note("tp3planner: braking begins at most %d ms after a Stop or a Pause ([TP3]DISCREPANCY_TIME); a braking track is calculated %s ([TP3]STOP_EVERY, pin tp3planner.stop-every-period)\n",
+                tp3g_stop_n + (x3_period_ns > 1000000u && (tp3g_stop_n < TP3_STOP_STEPS || x3_period_ns > 1500000u) ? 3 : 2),
+                stop_every_ini ? "behind every step of 1 ms" : "once for every such period");
     }
     {   /* v28 Build 3: [TP3]BLEND_SHAPE, the blend between two lines: h5 (degree 5), h7 (degree 7: the curvature and its rate begin and end at 0, so the jerk has no step at the ends of a blend), q5f and q7f (the same two with the length along the blend chosen per corner); absent = q7f */
         const char *ini = getenv("INI_FILE_NAME");
@@ -5355,13 +5367,15 @@ int main(int argc, char **argv)
         plpins = hal_malloc(sizeof(*plpins));
         if (!plpins || hal_pin_new_si32(comp_id, HAL_OUT, &plpins->fallbacks, 0, "tp3planner.fallbacks")
                 || hal_pin_new_si32(comp_id, HAL_OUT, &plpins->publog_stopped, 0, "tp3planner.publog-stopped")
-                || hal_pin_new_real(comp_id, HAL_OUT, &plpins->reserve, -1.0, "tp3planner.reserve-ms")) {
+                || hal_pin_new_real(comp_id, HAL_OUT, &plpins->reserve, -1.0, "tp3planner.reserve-ms")
+                || hal_pin_new_bool(comp_id, HAL_IN, &plpins->stop_every, stop_every_ini, "tp3planner.stop-every-period")) {
             fprintf(stderr, "tp3planner: cannot create its pin\n");
             rtapi_shmem_delete(segc_id, comp_id);
             rtapi_shmem_delete(shm_id, comp_id);
             hal_exit(comp_id);
             return 1;
         }
+        tp3_prod_stop_every = pin_stop_every;
     }
     {   /* the fallback logger, always (the fallback must be logged in every run), before mlockall so its stack is locked */
         pthread_attr_t fat;

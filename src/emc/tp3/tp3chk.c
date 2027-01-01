@@ -4655,7 +4655,6 @@ int main(int argc, char **argv)
                        ""
                        ); return 2; }
     }
-    if (!casep && !have_n) { decl_n = 24u; have_n = 1; }        /* online: the stop period of the planner */
     if (!casep && !have_p) {                                    /* online: the servo period of the machine file, by the reader of the planner */
         int exact;
         const uint32_t ns = tp3_ini_period_ns(&exact);
@@ -4681,6 +4680,16 @@ int main(int argc, char **argv)
                     ini && *ini && iniFindString(ini, "SERVO_PERIOD", "EMCMOT", txt, sizeof txt) == 0 ? txt : "(missing)");
             return 2;
         }
+    }
+    if (!casep && !have_n) {                                    /* online: the stop period of the machine file, by the reader of the planner; a shorter one is the stricter rule */
+        double least;
+        const int n = tp3_ini_stop_steps(decl_p_ns, &least);
+        if (n < 1) {
+            fprintf(stderr, "tp3chk: [TP3]DISCREPANCY_TIME cannot be kept: %g ms is the lowest value with this SERVO_PERIOD\n", least);
+            return 2;
+        }
+        decl_n = (uint32_t)n;
+        have_n = 1;
     }
     chk_turn = 1.0 / tp3_ini_unit_mm();
     if (!have_n) { fprintf(stderr, "tp3chk: -N n is required (the declared stop period 1 .. 24, no default): INVALID\n"); return 2; }

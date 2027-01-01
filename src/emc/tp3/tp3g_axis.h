@@ -19,7 +19,8 @@ typedef struct { double s0, s1; const tp3_piece *q; double u0, vf, vp, J, A; } t
 typedef int (*tp3g_axis_row)(void *ctx, int k, tp3g_axis_way *o);
 /* what an object did since it was asked last. none: no pair, the stored stop went on; simple .. land: how the pair was found (land: its stop ends on the end of the way); low: whole stops refused because they brake too little somewhere or have
  * too many words; the bound on computing time: bound_plan = ms without plan and solver's stop, bound_all = ms answered 0 at once */
-typedef struct { long tries, samples, refusals, solves, judged, judge_refused, found, none, simple, brake, along, less, land, low, bound_plan, bound_all; } tp3g_axis_counts;
+/* steps: that the found pairs brought, one each or a whole block; held: ms whose step was in the track already; shorter: blocks without a stop behind them, made shorter; refused: blocks whose words were refused */
+typedef struct { long tries, samples, refusals, solves, judged, judge_refused, found, none, simple, brake, along, less, land, low, bound_plan, bound_all, steps, held, shorter, refused; } tp3g_axis_counts;
 
 /* 1 = this processor runs the calculation (AVX2 and FMA); without them it is never used */
 int tp3g_axis_able(void);
@@ -46,6 +47,13 @@ int tp3g_axis_start(tp3g_axis *a, const double st[3], tp3g_pc *pc, int cap, int 
 /* the pair for the state st (way, speed, acceleration) at row c. stop[0 .. ns - 1] = the stored stop from st on, empty at rest; end = the end of the known way. *j = the jerk of the step,
  * closed = it is the true end: the last stop ends on it. pc[0 .. *n - 1] = the stop behind the step, whole steps of 1 ms, at rest not behind end. 1 = found, 0 = none */
 int tp3g_axis_find(tp3g_axis *a, long c, const double st[3], const tp3g_pc *stop, int ns, double end, int closed, double *j, tp3g_pc *pc, int cap, int *n);
+/* the stop period of the machine, steps of 1 ms (tp3_ini_period.h): the braking of a stored track begins at most tp3g_stop_n - 1 ms behind its step. Set once at the start, before the first job */
+extern int tp3g_stop_n;
+/* THE STOP PERIOD in use, in steps of 1 ms: one braking track is calculated behind every so many steps (1: behind every one; at most 24). With more than one, find answers with the first step of a block, and pc begins with
+ * the other steps of it, then comes the stop: a complete stop behind every step, as before. For the steps of the block find says 0 (the stored track goes on) without any calculation */
+void tp3g_axis_stops(int steps);
+/* the words of the last pair were refused: 1 = it was a block, ask find again from the same state, it will be half as long; 0 = it was one step */
+int tp3g_axis_less(tp3g_axis *a);
 /* the judge on the motion that goes out: the step (m1 = 0: none) from s0, the stop from s1, the state behind the step. 1 = every axis inside its limits and the feed, at rest at the end. It is a little
  * stricter than the checker (3 parts in 1e8 against 1 in 1e7): a stored stop is cut and written anew for every step that is played from it, which moves its last digits */
 int tp3g_axis_ok(tp3g_axis *a, const double s0[3], const tp3g_pc *step, int m1, const double s1[3], const tp3g_pc *stop, int m2);

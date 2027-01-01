@@ -47,6 +47,7 @@ static long bound_r = WORK, bound_f = WORK_STORE;               /* the one that 
 #define WSTOP 500                 /* words of one stop: the writer takes 512 (TP3G_CAP2) */
 #define SCAP TP3G_AXIS_STOP_CAP
 #define SBUF (SCAP + 16)          /* a stop while it is built */
+#define NBLK 24                   /* the longest stop period in steps of 1 ms: as many steps may lie in front of the braking in one stored track */
 #define WROOM 64                  /* of the words of a stop: left for its own pieces when a speed for very short rows is chosen; floor_broken counts the real ones */
 #define NPROF (3 * NSMAX)         /* pieces of the exact profile of a stop: at most three for each stage */
 #define NSPAN 192                 /* path stretches under one judged pair: the horizon is below 192 nodes, each stretch has at least one */
@@ -125,9 +126,19 @@ struct tp3g_axis {
     double ns;                    /* the CPU time that they took */
     long calls;                   /* of find since then: one for each ms of motion */
     long cost_plan, cost_stop;    /* what the last plan and the last solver's stop took */
+    /* ONE BRAKING TRACK FOR EACH STOP PERIOD. The steps of a block follow the wish; a stop is looked for behind the last one only. The first step goes out with the track "the other steps, then the stop";
+     * they are played from it, and nothing is calculated until the last of them is out. bx[i], bu[i]: the state in front of step i and its jerk */
+    int next;                     /* steps the next block may have: twice as many as the last one, or as many when that had to be made shorter */
+    int miss, rest;               /* no block at all had a stop behind it: so many ms go one by one before the next try, twice as many each time; how many of them are left */
+    int hold, at;                 /* steps that still lie in the stored track; the next of them */
+    int left;                     /* wished steps behind the end of the last block, from bx[at] on: the next block begins with them, they are not calculated again */
+    int pre;                      /* while a stop is looked for: steps of the block that lie in front of it in the track */
+    st3 bx[NBLK + 1];
+    double bu[NBLK + 1];
+    tp3g_pc in[NWALK];            /* inch machines: the stored stop in mm */
 };
 
-typedef struct { double aim, ur, ulo, uhi, vr, ar, xr, ta, jp; long k0; int led; } want_t;
+typedef struct { double aim, ur, ulo, uhi, vr, ar, xr, ta, jp; long k0; int led, held; } want_t;      /* held: the step is held near its wish */
 typedef struct { int tk; } rule_t;                             /* the ms of a stop so far */
 
 /* ---- the shared scratch and the ring ---- */
@@ -152,9 +163,10 @@ static struct {
     axj_span span[NSPAN];
     axj_mp mp[NWALK];
     int able;                                   /* 0 = not asked yet, 1 = yes, -1 = no */
+    double xref, xadd;                          /* where the last track was refused; the place that gets rows of its own in the solver's second turn; below 0 = none */
 } SH __attribute__((aligned(32)));
 
-static struct { double x, v, a; int n; tp3g_pc pc[SCAP]; } RING[NRING];
+static struct { double x, v, a; int n; tp3g_pc pc[SCAP + NBLK]; } RING[NRING];
 static unsigned long ring_n;
 
 /* ---- the unit: every length in this file is in mm but in the judge (words_ok), in RING, in u0 and in the pieces of the path ---- */
@@ -229,6 +241,11 @@ void tp3g_axis_spent(tp3g_axis *a, double *ms, double *units, double *ns)
     a->calls = 0;
 }
 
+/* the stop period: a braking track is calculated behind every so many steps of 1 ms; 1 = behind every one */
+int tp3g_stop_n = NBLK;             /* the stop period of the machine: the rule for prompt braking counts from its last ms on */
+static int stop_steps = 1;
+void tp3g_axis_stops(int steps) { stop_steps = steps < 1 ? 1 : steps > NBLK ? NBLK : steps; }
+
 static double now_ns(void)
 {
     struct timespec t;
@@ -270,6 +287,8 @@ void tp3g_axis_begin(tp3g_axis *a, const tpn_axlim *lim, tp3g_axis_row row, void
     a->ns = 0;
     a->calls = 0;
     a->cost_plan = a->cost_stop = 0;
+    a->next = 2;
+    a->miss = a->rest = a->hold = a->at = a->left = a->pre = 0;
 }
 
 #define NEAR 5.0                   /* from rest the way dm is covered in about so many stages of the same time tau */
@@ -1031,7 +1050,7 @@ HOT static int land_f(double v, double a, double jl, double jp, double amax, dou
                 if (a > 1e-6) {
                     const double d = (P + a) / n1;            /* the acceleration taken back in each ms */
                     const int k = (int)ceil((a - 1e-6) / d);  /* the first ms that begins at or below zero; the next one has to begin with enough braking */
-                    if (tk + k >= 23 && k < n1 && !((k + 1) * d - a >= LOW(hold)))
+                    if (tk + k >= tp3g_stop_n - 1 && k < n1 && !((k + 1) * d - a >= LOW(hold)))
                         continue;
                 }
                 best = total;
@@ -1166,7 +1185,7 @@ HOT static int closing_g(double v, double a, double jp, double frac, double amax
     return k ? n + k : 0;
 }
 
-/* three parts of the rule for prompt stops on the 1 ms grid of the stop (ms from 23 on are judged): 1 = held or raised while the acceleration is still to be taken back, or a cruise, or speeding up
+/* three parts of the rule for prompt stops on the 1 ms grid of the stop (ms from tp3g_stop_n - 1 on are judged): 1 = held or raised while the acceleration is still to be taken back, or a cruise, or speeding up
  * again. The fourth part, the smallest braking, needs the whole stop: floor_broken */
 HOT static int rules_run(rule_t *r, st3 *x, const tp3g_pc *p, int np)
 {
@@ -1178,7 +1197,7 @@ HOT static int rules_run(rule_t *r, st3 *x, const tp3g_pc *p, int np)
         const double j = p[i].j;
         for (m = 0; m < n; m++) {                             /* at most the length of the stop in ms */
             const st3 y = adv(*x, j, TICK);
-            if (r->tk++ >= 23) {
+            if (r->tk++ >= tp3g_stop_n - 1) {
                 if (x->a > e)
                     bad |= !(x->a - y.a > 2 * e || y.a <= e);           /* the checker asks for e */
                 else if (x->a >= -e)
@@ -1192,34 +1211,38 @@ HOT static int rules_run(rule_t *r, st3 *x, const tp3g_pc *p, int np)
     return bad;
 }
 
-/* the fourth part, as chk_p2_floor_sample in tp3chk_eval.h judges it: from 23 ms on no two ms in a row begin with less braking than one ms of the smallest jerk of the rows under the stop, or than their
- * smallest acceleration; the last ramp to rest is free. While the stop is played, what is left of it is judged as a stop of its own: so for each ms the rows count from the place 23 ms before it on.
+/* the fourth part, as chk_p2_floor_sample in tp3chk_eval.h judges it: from tau = tp3g_stop_n - 1 ms on no two ms in a row begin with less braking than one ms of the smallest jerk of the rows under the stop, or than their
+ * smallest acceleration; the last ramp to rest is free. While the stop is played, what is left of it is judged as a stop of its own: so for each ms the rows count from the place tau before it on.
  * Beside it the words: each ms of the stop is a step when it is played.
- * The stop is SH.st from SH.x1 on and cl behind it, it ends at the place send. 1 = broken */
+ * The stop is SH.st from SH.x1 on and cl behind it, it ends at the place send. In a block the track begins with the steps in front of the stop, and the ms count from there. 1 = broken */
 HOT static int floor_broken(const tp3g_axis *a, const tp3g_pc *cl, int n, double send)
 {
-    double back[23] = { 0 }, J = 1e300, A = 1e300;            /* back: the places of the last 23 ms */
-    st3 x = SH.x1;
+    double back[NBLK] = { 0 }, J = 1e300, A = 1e300;          /* back: the places of the last tau ms */
+    const int tau = tp3g_stop_n - 1, ring = tau > 0 ? tau : 1, pre = a->pre, np = pre + SH.ns + n;
+    st3 x = pre ? a->bx[1] : SH.x1;
     long k, q, first, last;
-    int i, m, tk = 0, before = 0, all = 0;
+    int i, m, tk = 0, before = 0, all = pre;
 
     for (i = 0; i < SH.ns + n; i++)
         all += (int)((i < SH.ns ? SH.st[i].h : cl[i - SH.ns].h) / TICK + 0.5);
     row_at(a, x.s, &first);
     row_at(a, send, &last);
-    if (last - first + SH.ns + n > WSTOP)
+    if (last - first + np > WSTOP)
         return 1;
     for (k = last; k >= first; k--) {                         /* at most NROW */
         J = SH.restJ[k % NROW] = fmin(J, a->rl[k % NROW].J);
         A = SH.restA[k % NROW] = fmin(A, a->rl[k % NROW].A);
     }
-    for (k = q = first, i = 0; i < SH.ns + n; i++) {          /* at most SCAP */
-        const tp3g_pc *p = i < SH.ns ? &SH.st[i] : &cl[i - SH.ns];
-        const int steps = (int)(p->h / TICK + 0.5);
+    for (k = q = first, i = 0; i < np; i++) {                 /* at most NBLK + SCAP */
+        const int o = i - pre;
+        const tp3g_pc *p = o < 0 ? NULL : o < SH.ns ? &SH.st[o] : &cl[o - SH.ns];
+        const int steps = p ? (int)(p->h / TICK + 0.5) : 1;
+        const double jk = p ? p->j : a->bu[i + 1];
         for (m = 0; m < steps; m++, tk++) {                   /* at most the length of the stop in ms */
             int now = 0;
-            if (tk >= 23 && x.a <= 1e-6 * MM && x.v > 1e-9 * MM) {     /* the tolerances of the checker, in its unit */
-                while (k < last && back[tk % 23] >= a->rl[k % NROW].s1 - 1e-9 * MM)      /* at most NROW in the whole call */
+            if (tk >= tau && x.a <= 1e-6 * MM && x.v > 1e-9 * MM) {     /* the tolerances of the checker, in its unit */
+                const double b = tau > 0 ? back[tk % ring] : x.s;
+                while (k < last && b >= a->rl[k % NROW].s1 - 1e-9 * MM)      /* at most NROW in the whole call */
                     k++;
                 J = SH.restJ[k % NROW];
                 now = -x.a < LOW(fmin(J * TICK, SH.restA[k % NROW])) && x.v > x.a * x.a / J;
@@ -1227,8 +1250,8 @@ HOT static int floor_broken(const tp3g_axis *a, const tp3g_pc *cl, int n, double
                     return 1;
             }
             before = now;
-            back[tk % 23] = x.s;
-            x = adv(x, p->j, TICK);
+            back[tk % ring] = x.s;
+            x = adv(x, jk, TICK);
             {
                 const long q0 = q;
                 while (q < last && x.s >= a->rl[q % NROW].s1 - 1e-9 * MM)                /* as k */
@@ -1419,7 +1442,7 @@ void tp3g_axis_keep(const double s[3], const tp3g_pc *pc, int n)
 {
     typeof(RING[0]) *r = &RING[ring_n % NRING];
 
-    if (n < 0 || n > SCAP)
+    if (n < 0 || n > SCAP + NBLK)
         return;
     r->x = s[0];
     r->v = s[1];
@@ -1846,6 +1869,13 @@ HOT static void build_rows(tp3g_axis *a, nodes_t *set, int relax, const want_t *
                 continue;
             jerk_rows(a, &pt->d[m], f * Di, wv, sqrt((pt->half[m] ? bq3 : bq1) / wv), MG);       /* a straight stage has none */
         }
+        if (quarters && SH.xadd > Xa && SH.xadd < n->X) {      /* the place where a track was refused: the rows at the nodes and between them may not have seen it */
+            const double f = (SH.xadd - Xa) / Di, wv = fmax(0.01, Bb + (Bn - Bb) * f);
+            tp3g_der dx;
+            der_at(seg_i(a, seg_at(a, SH.xadd)), SH.xadd, &dx);
+            jerk_rows(a, &dx, f * Di, wv, sqrt((f > 0.5 ? bq3 : bq1) / wv), MG - 0.03);
+            acc_rows(a, &dx, f * Di, MG);
+        }
         if (i) {
             const double vc = prev->straight || prev->fed ? 1 - 1e-8 : 0.997;     /* the feed is reached to 1e-8; between two places of a curve an axis may be faster than at both */
             row(1 / prev->CB, 0, 0, fmax(vc, fmin(0.99999, Bb / prev->CB)), vc > 0.997 ? 0 : RELAX);
@@ -1869,6 +1899,14 @@ HOT static void build_rows(tp3g_axis *a, nodes_t *set, int relax, const want_t *
     }
     row(-1 / nd(set, k0 + NS - 1)->lo, 0, 0, -1, 0);
     row(1 / term, 0, 0, 1, 0);
+    if (relax) {
+        /* the last stop begins there: the braking p / 2 is let go down to rest only where (p / 2)^2 <= 2 J v. Between the lowest and the highest speed of the end a chord of that curve, on its safe side; a tenth of the jerk is
+         * left for the whole steps. Without this the solver ended at 4 mm/s with 364 mm/s2: no standstill from there */
+        const node_t *n = nd(set, k0 + NS - 1);
+        const double jl = 0.9 * jp_at(a, n->X), b1 = n->lo, b2 = fmax(term, 2 * b1);
+        const double P1 = 2 * sqrt(2 * jl * sqrt(b1)), P2 = 2 * sqrt(2 * jl * sqrt(b2)), sl = (P2 - P1) / (b2 - b1), h = P1 - sl * b1;
+        row(-sl / h, -1 / h, 0, 1, 0);
+    }
     end_stage(NS);
 }
 
@@ -2030,6 +2068,15 @@ HOT static void range_at(tp3g_axis *a, const st3 *x, double ur, double t, long i
     }
 }
 
+/* the jerk with which the acceleration can be taken back at x: that of the simple stop, but no more than every axis has left there: on an arc at speed a part of it is in use. 0 = none */
+static double back_jerk(tp3g_axis *a, const st3 *x, double jp)
+{
+    double lo = -1e30, hi = 1e30;
+
+    range_at(a, x, 0.0, 0.0, seg_at(a, x->s + 1e-12), MG, 0, &lo, &hi);
+    return -lo < 0.05 * jp ? 0.0 : fmin(jp, -lo);
+}
+
 /* the same over the whole step: at its start, on both sides of every joint it crosses, at its end. Gives the stretch in which it ends */
 HOT static long range_step(tp3g_axis *a, const st3 *x, double ur, double M, int own, double *ulo, double *uhi)
 {
@@ -2098,7 +2145,7 @@ HOT static int follow(tp3g_axis *a, st3 *y, rule_t *r, double upto, double *te, 
         hold = fmax(jp * TICK, hold_at(a, y->s));
         while (*q + 1 < SH.npr && SH.pr[*q + 1].t <= *te)     /* at most NPROF in the whole stop */
             ++*q;
-        for (m = 0; m < 3 && !e; m++) {                       /* refused: once more, shorter and with the profile's own jerk; then one step of 1 ms */
+        for (m = 0; m < 3 && e != 1; m++) {                       /* refused: once more, shorter and with the profile's own jerk; then one step of 1 ms */
             double tau, a1, jc, jw;
             int i = *q;
             st3 ex;
@@ -2115,10 +2162,19 @@ HOT static int follow(tp3g_axis *a, st3 *y, rule_t *r, double upto, double *te, 
                 a1 = -hold;
             jc = fmax(jp, fabs(SH.pr[i].j));                  /* the profile's own jerk may be above the simple stop's where an axis takes a part of it */
             jw = fmax(-jc, fmin(jc, m == 1 ? SH.pr[i].j : (a1 - y->a) / T));
+            if (m < 2) {                                      /* what the axes have left, at the start and at the end of the piece (as one_step and brake_on) */
+                double lo = -1e30, hi = 1e30;
+                range_step(a, y, jw, MG + RELAX, 0, &lo, &hi);
+                range_at(a, y, jw, T, seg_at(a, adv_s(y, jw, T) - 1e-12), MG + RELAX, 0, &lo, &hi);
+                if (lo <= hi)
+                    jw = fmax(lo, fmin(hi, jw));
+            }
             e = m < 2 ? extend(a, y, r, jw, n, &place) : one_step(a, y, r, jw);
         }
-        if (e != 1)
+        if (e != 1) {
+            SH.xref = y->s;                                   /* for the solver's second turn */
             return 0;
+        }
         *te += T;
     }
 }
@@ -2242,14 +2298,15 @@ HOT static int brake_on(tp3g_axis *a, const st3 *y0, const rule_t *r, double E)
 HOT static int stop_along(tp3g_axis *a, const st3 *x1, double E, long k0, int NS)
 {
     st3 y = *x1, yx = *x1;                                    /* y: behind the words; yx: the exact profile */
-    rule_t ru = { 0 };
+    rule_t ru = { a->pre };
     double bi = y.v * y.v, pi_ = 2 * y.a, from[4] = { -1, -1, -1, -1 }, tx = 0.0, te = 0.0, place;
     int i, q = 0;
 
     SH.ns = SH.npr = 0;
+    SH.xref = -1;
     for (i = 0; i <= NS; i++) {                               /* at most NSMAX + 1 */
         double Ft;
-        const double jx = take_back(a, yx.s, &Ft);
+        const double jx = back_jerk(a, &yx, take_back(a, yx.s, &Ft));
         double Dd, D0, bn, pn, v1, a1, B, disc, h, PP, Qa;
         int brake, npc;
 
@@ -2273,8 +2330,12 @@ HOT static int stop_along(tp3g_axis *a, const st3 *x1, double E, long k0, int NS
         }
         if (i == NS)
             break;
-        if (yx.a <= Ft && yx.a > -Ft + 1e-9) {                /* first the acceleration is taken back with the full jerk, down to the smallest braking */
+        if (jx > 0 && yx.a <= Ft && yx.a > -Ft + 1e-9) {                /* first the acceleration is taken back with the full jerk, down to the smallest braking */
             prof_add(&yx, &tx, -jx, (yx.a + Ft) / jx);
+            if (!i) {                                         /* the solver has started where this piece ends (find_pair), so its stages count from there */
+                bi = yx.v * yx.v;
+                pi_ = 2 * yx.a;
+            }
             if (!follow(a, &y, &ru, tx, &te, &q))
                 break;
         }
@@ -2339,6 +2400,7 @@ HOT static int try_pair(tp3g_axis *a, const st3 *x, double uu, double E, int how
     int ok = 0;
 
     a->cnt.tries++;
+    a->bu[a->pre] = uu;
     if (!check_piece(a, x, uu, TICK, &place)) {
         a->cnt.refusals++;
         return 0;
@@ -2350,7 +2412,7 @@ HOT static int try_pair(tp3g_axis *a, const st3 *x, double uu, double E, int how
     if (how == M_ALONG) {
         ok = stop_along(a, &x1, E, k0, NS);
     } else {                                                  /* the simple stop right behind the step, then (M_BRAKE) the forward braking stop */
-        const rule_t ru = { 0 };
+        const rule_t ru = { a->pre };
         double from[4] = { -1, -1, -1, -1 };
         ok = how != M_BRAKE_ONLY && closings(a, &x1, &ru, E, from);
         if (!ok && how != M_SIMPLE)
@@ -2549,7 +2611,7 @@ HOT static int stop_solve(tp3g_axis *a, const st3 *x, const want_t *w, int NS)
         SH.e1 = 2 * w->vr * (5e-7 + fmax(0.0, w->ta) * TICK / w->jp);
         SH.e2 = 0;
     }
-    SH.u = w->ur;
+    SH.u = w->held ? w->aim : w->ur;
     SH.aim = w->aim;
     SH.wu = 1;
     SH.ulo = w->ulo;
@@ -2626,11 +2688,12 @@ HOT static int pair_on_end(tp3g_axis *a, const st3 *x, double ulo, double aim, d
     for (i = 0; i < 6; i++) {                                 /* the place where a stop ends jumps with its step numbers: some smaller steps too */
         const double u = lo - back[i] * (lo - ulo);
         const st3 x1 = adv(*x, u, TICK);
-        const rule_t ru = { 0 };
+        const rule_t ru = { a->pre };
         double jp, amax, place;
         tp3g_pc cl[8];
 
         a->cnt.tries++;
+        a->bu[a->pre] = u;
         if (!(x1.v > 0) || !check_piece(a, x, u, TICK, &place) || !step_fits(a, x->s, x1.s))
             continue;
         SH.ns = 0;
@@ -2645,6 +2708,8 @@ HOT static int pair_on_end(tp3g_axis *a, const st3 *x, double ulo, double aim, d
     return 0;
 }
 
+#define HELD 0.01                  /* the wished step is held: without that the search for a stop moved the last step of a block, and the circle of short lines at 200 % swung by 10.2 in place of 6.4 um at 25 Hz */
+#define PLAN_STEPS 2               /* inside a block a plan serves for so many steps: the next one looks at the same way, and what it wishes is what this one wishes there (last_wish) */
 #define HAND 8                     /* the plan is one linearisation for each step: so many of them from a first guess to a good plan */
 /* a difference of speed that HAND steps take: half of them with full jerk and half of them to take the acceleration back, or less where the acceleration is the limit */
 static double little(const tp3g_axis *a) { return fmin(a->J * (HAND * TICK / 2), a->A) * (HAND * TICK / 2); }
@@ -2826,7 +2891,26 @@ static void guess_anew(tp3g_axis *a, double xr)
     }
 }
 
-HOT static int find_pair(tp3g_axis *a, const st3 *x, const tp3g_pc *kept, int nk, double E, int last, double *uu)
+/* the shortest stop from a state inside a block: no stop is stored there. 0 = none */
+HOT static int shortest(tp3g_axis *a, const st3 *x, tp3g_pc *cl)
+{
+    double amax;
+    const double jp = last_jerk(a, x->s, &amax);
+
+    return closing(x->v, x->a, jp, amax, 0, 0.0, cl);
+}
+
+/* a step inside a block: every axis inside its limits, it can be written, and the way that is known is long enough to stop behind it */
+HOT static int alone(tp3g_axis *a, const st3 *x, double u, double E)
+{
+    const st3 x1 = adv(*x, u, TICK);
+    double place;
+
+    return x1.v > a->vmin && check_piece(a, x, u, TICK, &place) && step_fits(a, x->s, x1.s) && short_end(a, x, u) <= E;
+}
+
+/* only: a step inside a block, it is taken without a stop */
+HOT static int find_pair(tp3g_axis *a, const st3 *x, const tp3g_pc *kept, int nk, double E, int last, double *uu, int only)
 {
     want_t w = { 0 };
     st3 k = *x;
@@ -2853,9 +2937,11 @@ HOT static int find_pair(tp3g_axis *a, const st3 *x, const tp3g_pc *kept, int nk
         return pair_on_end(a, x, w.ulo, w.uhi, E, 0, uu) && ++a->cnt.land;
     if (x->v > a->vmin && w.uhi > w.ulo && along_top(a, x, E, uu)) {      /* no braking has to begin yet: the top speed is followed, the plan is not asked */
         *uu = fmax(w.ulo, fmin(w.uhi, *uu));
-        if (try_pair(a, x, *uu, E, M_SIMPLE, 0, 0) && ++a->cnt.simple)
+        if (only && alone(a, x, *uu, E))
             return 1;
-        if (try_pair(a, x, *uu, E, M_BRAKE_ONLY, 0, 0) && ++a->cnt.brake)
+        if (!only && try_pair(a, x, *uu, E, M_SIMPLE, 0, 0) && ++a->cnt.simple)
+            return 1;
+        if (!only && try_pair(a, x, *uu, E, M_BRAKE_ONLY, 0, 0) && ++a->cnt.brake)
             return 1;
     }
     if (g->straight && w.uhi > w.ulo) {
@@ -2865,11 +2951,11 @@ HOT static int find_pair(tp3g_axis *a, const st3 *x, const tp3g_pc *kept, int nk
         const double up = fmax(0.0, x->a), tb = up / g->js;   /* the time in which the acceleration is taken back */
         full = fmin(w.uhi, (FULL * g->as - x->a) / TICK);
         line = last && E <= g->s1 + 1e-9;                     /* the true end lies on this line: no plan at all */
-        if (full >= w.ulo && (line || 0.2 * twice_way(x->v, g->as, g->js) < g->s1 - x->s) && try_pair(a, x, full, E, M_SIMPLE, 0, 0))      /* on a line that is clearly too short the question is not asked */
-            room = g->s1 - end_of(SH.x1, SH.st, SH.ns);
+        if (full >= w.ulo && (line || 0.2 * twice_way(x->v, g->as, g->js) < g->s1 - x->s) && (only ? alone(a, x, full, E) : try_pair(a, x, full, E, M_SIMPLE, 0, 0)))      /* on a line that is clearly too short the question is not asked */
+            room = g->s1 - (only ? short_end(a, x, full) : end_of(SH.x1, SH.st, SH.ns));
         if (room >= (line ? 0 : x->v * tb + up * tb * tb / 3 + HAND * TICK * (x->v + up * tb / 2))) {
             *uu = full;
-            a->cnt.simple++;
+            a->cnt.simple += !only;
             return 1;
         }
         if (line)
@@ -2878,8 +2964,8 @@ HOT static int find_pair(tp3g_axis *a, const st3 *x, const tp3g_pc *kept, int nk
     if (!line && slower && w.uhi > w.ulo + 1 && w.k0 < a->nds.hi && x->v > a->vmin && w.vr > 0) {
         /* stage 1 of the bound; a full store always serves, so an estimate above it cannot switch the plan off for good */
         low = a->store < (a->cost_plan + a->cost_stop < bound_f ? a->cost_plan + a->cost_stop : bound_f);
-        if (low) {
-            a->cnt.bound_plan++;
+        if (low || (only && a->now - a->asked < PLAN_STEPS)) {
+            a->cnt.bound_plan += low;
             w.aim = last_wish(a, x, &w);
         } else {
             if (a->now - a->asked > HAND)
@@ -2894,6 +2980,15 @@ HOT static int find_pair(tp3g_axis *a, const st3 *x, const tp3g_pc *kept, int nk
             w.aim = fmax(w.ulo, fmin(w.uhi, to_goal(a, x, FULL * top_at(a, s1, KEEP) - x->v, 0, g->straight && g1->straight ? 0 : jp_seg(a, g1, s1))));
         }
     }
+    if (only) {                                               /* the wish, or a little less of it */
+        static const double f[5] = { 1, 0.7, 0.4, 0.2, 0.05 };
+        for (i = 0; i < 5; i++) {
+            *uu = w.ur + (w.aim - w.ur) * f[i];
+            if (alone(a, x, *uu, E))
+                return 1;
+        }
+        return 0;
+    }
     if (last && pair_on_end(a, x, w.ulo, w.aim, E, 0, uu) && ++a->cnt.land)
         return 1;
     *uu = w.aim;
@@ -2903,9 +2998,10 @@ HOT static int find_pair(tp3g_axis *a, const st3 *x, const tp3g_pc *kept, int nk
         return 1;
     if (!low && x->v > a->vmin && w.uhi > w.ulo + 1 && w.k0 < a->nds.hi && w.vr > 0) {
         double Ft;
-        const double jp = take_back(a, w.xr, &Ft);
+        const st3 xr = { w.xr, w.vr, w.ar };
+        const double jp = back_jerk(a, &xr, take_back(a, w.xr, &Ft));
         int NS;
-        if (w.ar > -Ft + 1e-9 && w.ar <= Ft) {                /* the stop begins with the take-back: the solver starts where it ends */
+        if (jp > 0 && w.ar > -Ft + 1e-9 && w.ar <= Ft) {                /* the stop begins with the take-back: the solver starts where it ends */
             const st3 r0 = { w.xr, w.vr, w.ar };
             const st3 e = adv(r0, -jp, (w.ar + Ft) / jp);
             if (e.v > 0) {
@@ -2922,11 +3018,31 @@ HOT static int find_pair(tp3g_axis *a, const st3 *x, const tp3g_pc *kept, int nk
             w.k0 = a->nds.hi - 1;
         NS = stop_nodes(a, x, &w, E);
         prof(&a->nds, x, kept, nk, node_after(&a->nds, x->s), fmin(E, x->s + a->D) + 0.5);
-        if (stop_solve(a, x, &w, NS)) {
-            *uu = SH.u;
-            if (try_pair(a, x, SH.u, E, M_ALONG, w.k0, NS) && ++a->cnt.along)
-                return 1;
+        if (a->pre) {                                         /* behind a block: first a stop behind the wished step itself (it may move by HELD of its range); only where there is none the step gives way */
+            want_t held = w;
+            const double r = HELD * (w.uhi - w.ulo);
+            held.ulo = fmax(w.ulo, w.aim - r);
+            held.uhi = fmin(w.uhi, w.aim + r);
+            held.held = 1;
+            if (held.uhi > held.ulo && stop_solve(a, x, &held, NS)) {
+                *uu = SH.u;
+                if (try_pair(a, x, SH.u, E, M_ALONG, w.k0, NS) && ++a->cnt.along)
+                    return 1;
+            }
+            prof(&a->nds, x, kept, nk, node_after(&a->nds, x->s), fmin(E, x->s + a->D) + 0.5);
         }
+        for (i = 0, SH.xadd = -1; i < 2 && stop_solve(a, x, &w, NS); i++) {   /* a track refused at a place: that place gets rows and the solver runs once more */
+            *uu = SH.u;
+            SH.xref = -1;                                     /* set by the track (follow) */
+            if (try_pair(a, x, SH.u, E, M_ALONG, w.k0, NS) && ++a->cnt.along) {
+                SH.xadd = -1;
+                return 1;
+            }
+            if (!(SH.xref > w.xr))
+                break;
+            SH.xadd = SH.xref;
+        }
+        SH.xadd = -1;
     }
     {   /* a smaller step with a simple stop */
         static const double f[4] = { 0.7, 0.4, 0.2, 0.05 };
@@ -2948,7 +3064,7 @@ HOT static int find_1ms(tp3g_axis *a, const st3 *x, const tp3g_pc *kept, int nk,
     st3 x1;
     int ns;
 
-    if (!find_pair(a, x, kept, nk, E, last, uu))
+    if (!find_pair(a, x, kept, nk, E, last, uu, 0))
         return 0;
     x1 = SH.x1;
     ns = SH.ns;
@@ -2982,17 +3098,92 @@ static void view_limits(tp3g_axis *a, double s)
     }
 }
 
+/* what lies ahead of the place s: rows, limits, nodes. *E: as far as a stop may reach. 0 = not known */
+static int look_ahead(tp3g_axis *a, double s, double end, int closed, int rest, double *E)
+{
+    double known;
+
+    pull_upto(a, s + 1.0);
+    if (a->shi <= a->slo || a->J > 1e29 || !(a->vfmax > 0))
+        return 0;
+    view_limits(a, s);
+    settings(a);
+    pull_upto(a, fmin(s + a->D + 1.0, end));
+    while (a->shi - a->slo > 2 && seg_i(a, a->slo + 2)->s0 < a->keep)      /* stretches behind are dropped; a block may have to go back to its first step */
+        a->slo++;
+    if (s < seg_i(a, a->slo)->s0 - 1e-9)
+        return 0;
+    known = seg_i(a, a->shi - 1)->s1;
+    *E = fmin(fmin(s + a->D, end), known);
+    a->cend = closed ? end : 1e30;                             /* an open job goes on behind the rows known so far: their end is no end */
+    a->closed = closed;
+    if (rest) {                                               /* from rest the nodes are laid anew: close together where it starts */
+        a->nds.lo = a->nds.hi;
+        a->ndp.lo = a->ndp.hi;
+    }
+    nodes_upto(a, &a->ndp, s, fmin(s + a->D + 1.0, fmin(end, known)), a->dmp, 0, 1);
+    nodes_upto(a, &a->nds, s, fmin(s + a->D + 1.0, fmin(end, known)), a->dm, 1, 0);
+    return 1;
+}
+
+static void more_work(tp3g_axis *a)                           /* what one ms of motion brings */
+{
+    a->fed -= a->store;
+    a->store = a->store + bound_r < bound_f ? a->store + bound_r : bound_f;
+    a->fed += a->store;
+}
+
+extern void (*tp3g_s7_ck)(void);                              /* finished batches go out in time, also while a long block is calculated. The other generator may calculate meanwhile: nothing of the shared scratch is held here */
+/* the steps of a block in front of its last one, at most most: each takes its wish. Returns how many; a->bx[0 .. that] and a->bu[] are filled. from: so many are there from the last block */
+static int ahead(tp3g_axis *a, const st3 *x, const tp3g_pc *kept, int nk, double E, double end, int closed, int from, int most)
+{
+    int m;
+
+    a->bx[0] = *x;
+    for (m = from; m < most; m++) {
+        const st3 *y = &a->bx[m];
+        tp3g_pc ref[8];
+        int nr = nk;
+
+        if (m) {
+            if (tp3g_s7_ck)
+                tp3g_s7_ck();
+            more_work(a);
+            a->now++;
+            a->v2 = y->v * y->v;
+            if (a->store <= 0 || !look_ahead(a, y->s, end, closed, 0, &E) || (closed && E >= end) || !(nr = shortest(a, y, ref)))
+                break;
+        }
+        if (!find_pair(a, y, m ? ref : kept, nr, E, 0, &a->bu[m], 1))
+            break;
+        a->bx[m + 1] = adv(*y, a->bu[m], TICK);
+    }
+    return m;
+}
+
+/* a place where no block goes (a tight bend, very short rows): it is not asked again in every ms */
+static void no_block(tp3g_axis *a)
+{
+    a->next = 2;
+    a->miss = a->miss ? 2 * a->miss < NBLK ? 2 * a->miss : NBLK : 1;
+    a->rest = a->miss;
+}
+
+/* is the motion where the block said it would be? */
+static int same_state(const st3 *x, const st3 *b) { return fabs(x->s - b->s) < 1e-6 && fabs(x->v - b->v) < 1e-5 && fabs(x->a - b->a) < 1e-3; }
+
 static int find_now(tp3g_axis *a, long c, const double st[3], const tp3g_pc *stop, int ns, double end, int closed, double *j, tp3g_pc *pc, int cap, int *n)
 {
     const st3 x = { st[0] * MM, st[1] * MM, st[2] * MM };
-    double E, known, uu = 0;
-    int i;
+    double E, uu = 0;
+    int i, k, m = 0, from = 0, went, most, cut = 0, found = 0;
+    long now;
 
     if (!a->row || !tp3g_axis_able())
         return 0;
     end *= MM;
     if (MM != 1.0) {
-        static tp3g_pc in[NWALK];
+        tp3g_pc *in = a->in;                                  /* of this generator: the other one may come in between the steps of a block */
         if (ns > NWALK)
             return 0;
         for (i = 0; i < ns; i++) {
@@ -3001,9 +3192,21 @@ static int find_now(tp3g_axis *a, long c, const double st[3], const tp3g_pc *sto
         }
         stop = in;
     }
-    a->fed -= a->store;
-    a->store = a->store + bound_r < bound_f ? a->store + bound_r : bound_f;
-    a->fed += a->store;
+    if (a->hold) {                                            /* the step of this ms lies in the stored track: nothing to calculate */
+        if (same_state(&x, &a->bx[a->at])) {
+            a->at++;
+            a->hold--;
+            a->cnt.held++;
+            return 0;
+        }
+        a->hold = a->left = 0;                                /* the block was not taken */
+    }
+    most = stop_steps < a->next ? stop_steps : a->next;
+    if (a->rest > 0) {
+        a->rest--;
+        most = 1;
+    }
+    more_work(a);
     if (a->store <= 0 && ns) {                                /* stage 2 of the bound */
         a->cnt.bound_all++;
         a->cnt.none++;
@@ -3013,39 +3216,101 @@ static int find_now(tp3g_axis *a, long c, const double st[3], const tp3g_pc *sto
         a->rk = c > 0 ? c - 1 : 0;
         a->begun = 1;
     }
-    a->now++;
+    now = ++a->now;
     a->keep = x.s;
     a->v2 = x.v * x.v;
-    pull_upto(a, x.s + 1.0);
-    if (a->shi <= a->slo || a->J > 1e29 || !(a->vfmax > 0))
+    if (!look_ahead(a, x.s, end, closed, !ns, &E))
         return 0;
-    view_limits(a, x.s);
-    settings(a);
-    pull_upto(a, fmin(x.s + a->D + 1.0, end));
-    while (a->shi - a->slo > 2 && seg_i(a, a->slo + 2)->s0 < x.s)          /* stretches behind are dropped */
-        a->slo++;
-    if (x.s < seg_i(a, a->slo)->s0 - 1e-9)
-        return 0;
-    known = seg_i(a, a->shi - 1)->s1;
-    E = fmin(fmin(x.s + a->D, end), known);
-    a->cend = closed ? end : 1e30;                             /* an open job goes on behind the rows known so far: their end is no end */
-    a->closed = closed;
-    if (!ns) {                                                /* from rest the nodes are laid anew: close together where it starts */
-        a->nds.lo = a->nds.hi;
-        a->ndp.lo = a->ndp.hi;
+    if (most > 1 && ns && x.v > a->vmin && !(closed && E >= end)) {
+        if (a->left && same_state(&x, &a->bx[a->at])) {
+            from = a->left < most - 1 ? a->left : most - 1;
+            memmove(a->bx, a->bx + a->at, (size_t)(from + 1) * sizeof *a->bx);
+            memmove(a->bu, a->bu + a->at, (size_t)from * sizeof *a->bu);
+            a->now += from;
+        }
+        m = ahead(a, &x, stop, ns, E, end, closed, from, most - 1);
     }
-    nodes_upto(a, &a->ndp, x.s, fmin(x.s + a->D + 1.0, fmin(end, known)), a->dmp, 0, 1);
-    nodes_upto(a, &a->nds, x.s, fmin(x.s + a->D + 1.0, fmin(end, known)), a->dm, 1, 0);
-    if (!find_1ms(a, &x, stop, ns, E, closed && E >= end, &uu) || SH.ns > cap) {
+    a->left = 0;
+    went = m;
+    for (k = m - 1; k > 0 && !found; k--) {                   /* the block ends behind the last wished step that has a stop without the solver: a simple one, or one that only brakes */
+        const st3 *y = &a->bx[k];
+        double Ey;
+
+        if (!look_ahead(a, y->s, end, closed, 0, &Ey))
+            break;
+        a->pre = k;
+        found = (try_pair(a, y, a->bu[k], Ey, M_SIMPLE, 0, 0) && ++a->cnt.simple) || (try_pair(a, y, a->bu[k], Ey, M_BRAKE_ONLY, 0, 0) && ++a->cnt.brake);
+        if (found) {
+            m = k;
+            a->left = went - (m + 1);
+        }
+    }
+    while (m > 0 && !found) {                                 /* none in the whole block: the solver behind its last step; is there none either, the block gets half the steps */
+        const st3 *y = &a->bx[m];
+        tp3g_pc ref[8];
+        double Ey;
+        int nr;
+
+        nr = shortest(a, y, ref);
+        a->pre = m;
+        if (nr && look_ahead(a, y->s, end, closed, 0, &Ey) && find_1ms(a, y, ref, nr, Ey, closed && Ey >= end, &uu)) {
+            a->bu[m] = uu;                                    /* what was tried last need not be what was taken */
+            found = 1;
+            break;
+        }
+        a->cnt.shorter++;
+        cut = 1;
+        m = (m + 1) / 2 - 1;
+    }
+    a->pre = 0;
+    a->now = now + m;
+    if (a->asked > a->now) a->asked = a->now - PLAN_STEPS;    /* the block was made shorter: a plan asked for behind its end is not fresh */
+    if (!found) {                                             /* one step, as without blocks */
+        if (went)                                             /* back to where it stands */
+            look_ahead(a, x.s, end, closed, 0, &E);
+        found = find_1ms(a, &x, stop, ns, E, closed && E >= end, &uu);
+        if (went)
+            no_block(a);
+    } else {
+        uu = a->bu[0];
+        a->miss = 0;
+        a->next = cut ? m + 1 : 2 * (m + 1);
+    }
+    if (!found || m + SH.ns > cap) {
         a->cnt.none++;
         return 0;
     }
     a->cnt.found++;
+    a->cnt.steps += m + 1;
+    a->hold = m;
+    a->at = 1;
     *j = uu / MM;
-    memcpy(pc, SH.st, (size_t)SH.ns * sizeof *pc);
-    for (i = 0; i < SH.ns; i++)
-        pc[i].j /= MM;
-    *n = SH.ns;
+    for (k = 0, i = 1; i <= m; k++) {                         /* the other steps of the block, equal jerks as one piece, */
+        int same = 1;
+        while (i + same <= m && a->bu[i + same] == a->bu[i])
+            same++;
+        piece_set(&pc[k], a->bu[i] / MM, same);
+        i += same;
+    }
+    for (i = 0; i < SH.ns; i++, k++) {                        /* then the stop */
+        pc[k] = SH.st[i];
+        pc[k].j /= MM;
+    }
+    *n = k;
+    return 1;
+}
+
+/* the words of the last answer were refused: 1 = it was a block, the next call makes one with half its steps from the same state */
+int tp3g_axis_less(tp3g_axis *a)
+{
+    if (!a->hold)
+        return 0;
+    a->left = 0;
+    a->next = (a->hold + 1) / 2;
+    if (a->next < 2)
+        no_block(a);
+    a->hold = 0;
+    a->cnt.refused++;
     return 1;
 }
 
