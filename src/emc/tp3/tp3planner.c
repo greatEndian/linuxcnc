@@ -38,6 +38,7 @@
 #include <time.h>
 #include <errno.h>
 #include <sys/mman.h>
+#include <sys/prctl.h>
 #include <sys/stat.h>                   /* lstat of the -G .rows name, at start-up only */
 #include "rtapi.h"
 #include "hal.h"
@@ -5093,8 +5094,27 @@ static void keep_turns(void)
 
 int main(int argc, char **argv)
 {
+#ifndef TP3G_PLAIN
+    /* first of all, before HAL and shared memory: a processor without AVX2 and FMA goes on in tp3planner-sse2 beside this file, with the
+     * same arguments and the same process number (loadusr -W waits on). Where that file cannot be started (not there, no right to run it), this is said in one line and it goes on as before */
+    const char *test = getenv("TP3_TEST_SSE2");
+    if (!tp3g_axis_able() || (test && !strcmp(test, "1"))) {
+        char self[4096];
+        const ssize_t n = readlink("/proc/self/exe", self, sizeof self - sizeof "-sse2");
+        if (n > 0 && n < (ssize_t)(sizeof self - sizeof "-sse2")) {
+            strcpy(self + n, "-sse2");
+            execv(self, argv);
+        } else if (n >= 0)
+            errno = ENAMETOOLONG;
+        dprintf(2, "tp3planner: tp3planner-sse2 not started: %s\n", strerror(errno));      /* not through stderr: setvbuf follows */
+    }
+#endif
     if (argc == 1) tp3_log_start(0);    /* the plain run: the figures of the start go into the session's log */
     setvbuf(stderr, NULL, _IOLBF, 4096);        /* whole lines: planner and checker write into one file */
+#ifdef TP3G_PLAIN
+    (void)prctl(PR_SET_NAME, "tp3planner");     /* tp3log and others find the planner by this name */
+    tp3_log_note("tp3planner: calculation for processors without AVX2\n");
+#endif
     {   /* -g = the private task-path producer for the declared exact-stop one-line section; -n (with -g) = the check-only mode: the row
          * files, no Seg-C write and no wait. Anything else is refused: no silent default. Without -g this planner is the C1 planner. */
         int ai, exact_ns = 0;

@@ -4,19 +4,37 @@
 # Several statements stand on one line in these files; gcc takes that for a slip.
 TP3PLANNERSRCS := emc/tp3/tp3planner.c emc/tp3/tp3_blend.c emc/tp3/tp3_run.c emc/tp3/tp3_ring.c emc/tp3/tpn_geom.c emc/tp3/tp3_kins.c
 USERSRCS += $(TP3PLANNERSRCS)
-$(call TOOBJSDEPS, $(TP3PLANNERSRCS)) : EXTRAFLAGS += -DTP3_REFINE -DTP3_LOOKMIN -ffp-contract=off
+# tp3planner-sse2 is tp3planner for a processor without AVX2 and FMA, from the same sources: the two files that know of the processor
+# are compiled once more with -DTP3G_PLAIN, all other objects are the same. tp3planner starts it (tp3planner.c, main)
+TP3PLAINOBJS := objects/emc/tp3/tp3planner.plain.o objects/emc/tp3/tp3g_axis.plain.o
+
+$(call TOOBJSDEPS, $(TP3PLANNERSRCS)) objects/emc/tp3/tp3planner.plain.o : EXTRAFLAGS += -DTP3_REFINE -DTP3_LOOKMIN -ffp-contract=off
 
 # the part that calculates the steps, a thread of the planner process
 TP3GMODS := axis path win k7 rest admit igate curve section stream7 stopset dstop ceil walk gate q split stream arith tab io intake handoff cells secwire
 TP3PRODSRCS := emc/tp3/tp3_prod.c $(foreach m,$(TP3GMODS),emc/tp3/tp3g_$(m).c)
 USERSRCS += $(TP3PRODSRCS)
-$(call TOOBJSDEPS, $(TP3PRODSRCS)) : EXTRAFLAGS += -DTP3G_WIN_RETRY -ffp-contract=off -fno-builtin-pow
-$(call TOOBJSDEPS, emc/tp3/tp3planner.c) : EXTRAFLAGS += -DTP3G_WIN_RETRY
+$(call TOOBJSDEPS, $(TP3PRODSRCS)) objects/emc/tp3/tp3g_axis.plain.o : EXTRAFLAGS += -DTP3G_WIN_RETRY -ffp-contract=off -fno-builtin-pow
+$(call TOOBJSDEPS, emc/tp3/tp3planner.c) objects/emc/tp3/tp3planner.plain.o : EXTRAFLAGS += -DTP3G_WIN_RETRY
+$(TP3PLAINOBJS) : EXTRAFLAGS += -DTP3G_PLAIN
+# four doubles are handed over without AVX here, always inside one inlined piece
+objects/emc/tp3/tp3g_axis.plain.o : EXTRAFLAGS += -Wno-psabi
+$(TP3PLAINOBJS) : objects/%.plain.o : %.c
+	$(ECHO) Compiling $< without AVX2
+	@mkdir -p $(dir $@)
+	@rm -f $@
+	$(Q)$(CC) -c $(CFLAGS) $(EXTRAFLAGS) -MP -MD -MF "${@:.o=.d}" -MT "$@" $< -o $@
+-include $(wildcard $(TP3PLAINOBJS:.o=.d))
 
 ../bin/tp3planner: $(call TOOBJS, $(TP3PLANNERSRCS) $(TP3PRODSRCS)) ../lib/libkinslimits.so.0 ../lib/liblinuxcnchal.so.0 ../lib/libposemath.so.0 ../lib/liblinuxcncini.so.1
 	$(ECHO) Linking $(notdir $@)
 	$(Q)$(CC) $(LDFLAGS) -o $@ $^ -lm -lpthread -ldl
 TARGETS += ../bin/tp3planner
+
+../bin/tp3planner-sse2: $(filter-out %/tp3planner.o %/tp3g_axis.o,$(call TOOBJS, $(TP3PLANNERSRCS) $(TP3PRODSRCS))) $(TP3PLAINOBJS) ../lib/libkinslimits.so.0 ../lib/liblinuxcnchal.so.0 ../lib/libposemath.so.0 ../lib/liblinuxcncini.so.1
+	$(ECHO) Linking $(notdir $@)
+	$(Q)$(CC) $(LDFLAGS) -o $@ $^ -lm -lpthread -ldl
+TARGETS += ../bin/tp3planner-sse2
 
 # the checker judges on its own. The one file it shares with the planner is axjudge.h,
 # the judge of the limits axis by axis: the planner asks it before a step goes out

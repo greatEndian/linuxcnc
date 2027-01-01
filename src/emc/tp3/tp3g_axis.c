@@ -13,12 +13,17 @@
 #include "tp3g_path.h"
 #include "axjudge.h"
 
-#ifdef __clang__                   /* it has no optimize(): the level of the build counts */
-#define HOT __attribute__((target("avx2,fma")))
+#ifdef TP3G_PLAIN                  /* tp3planner-sse2: the same calculation for every 64 bit processor */
+#define TP3G_TARGET
 #else
-#define HOT __attribute__((target("avx2,fma"), optimize("O3")))
+#define TP3G_TARGET target("avx2,fma")
 #endif
-#define VEC __attribute__((always_inline, target("avx2,fma")))
+#ifdef __clang__                   /* it has no optimize(): the level of the build counts */
+#define HOT __attribute__((TP3G_TARGET))
+#else
+#define HOT __attribute__((TP3G_TARGET, optimize("O3")))
+#endif
+#define VEC __attribute__((always_inline, TP3G_TARGET))
 
 #define TICK 1e-3
 #define NAX TPN_NAX
@@ -204,8 +209,12 @@ static inline node_t *nd(nodes_t *n, long k) { return &n->n[k % NNOD]; }
 
 int tp3g_axis_able(void)
 {
+#ifdef TP3G_PLAIN
+    SH.able = 1;
+#else
     if (!SH.able)
         SH.able = __builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma") ? 1 : -1;
+#endif
     return SH.able > 0;
 }
 
@@ -1522,8 +1531,14 @@ int tp3g_axis_start(tp3g_axis *a, const double st[3], tp3g_pc *pc, int cap, int 
 /* ---- the solver: primal-dual interior point, multiple shooting over the nodes, Riccati recursion ---- */
 typedef double v4 __attribute__((vector_size(32), may_alias));
 VEC static inline v4 set4(double x) { return (v4){ x, x, x, x }; }
+#ifdef TP3G_PLAIN
+typedef union { v4 v; __m128d h[2]; } v4h;      /* two halves: the same operations in the same order */
+VEC static inline v4 vmin4(v4 a, v4 b) { v4h x = { a }, y = { b }; x.h[0] = _mm_min_pd(x.h[0], y.h[0]); x.h[1] = _mm_min_pd(x.h[1], y.h[1]); return x.v; }
+VEC static inline v4 vmax4(v4 a, v4 b) { v4h x = { a }, y = { b }; x.h[0] = _mm_max_pd(x.h[0], y.h[0]); x.h[1] = _mm_max_pd(x.h[1], y.h[1]); return x.v; }
+#else
 VEC static inline v4 vmin4(v4 a, v4 b) { return (v4)_mm256_min_pd((__m256d)a, (__m256d)b); }
 VEC static inline v4 vmax4(v4 a, v4 b) { return (v4)_mm256_max_pd((__m256d)a, (__m256d)b); }
+#endif
 VEC static inline double hsum(v4 a) { return a[0] + a[1] + a[2] + a[3]; }
 #define V(x) (*(v4 *)&SH.x[r])
 

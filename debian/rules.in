@@ -91,7 +91,7 @@ override_dh_auto_install-arch:
 override_dh_install-arch:
 	dh_install -a
 	# the split planner tp3 is built on 64 bit PCs with uspace only
-	for f in tp3planner tp3chk tp3log tp3-report tp3-machine-setup tp3-machine-check; do \
+	for f in tp3planner tp3planner-sse2 tp3chk tp3log tp3-report tp3-machine-setup tp3-machine-check; do \
 		if [ -e $(DESTDIR)/usr/bin/$$f ]; then \
 			dh_install -p@MAIN_PACKAGE_NAME@ usr/bin/$$f; \
 		fi; \
