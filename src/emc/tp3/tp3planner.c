@@ -57,6 +57,7 @@
 #include "tp3chk_eval.h"
 #include "tp3g_cert.h"                  /* the checker's own certificate arithmetic (tp3chk_eval.h) asked before a chunk is published */
 #include <inifile.h>
+#include "emcmotcfg.h"                  /* EMCMOT_MAX_JOINTS */
 #include "tp3_kins.h"
 #include <nml_intf/emccfg.h>          /* the stock [AXIS_n] defaults of iniaxis.cc */
 #include "tp3_period.h"                  /* the supported trajectory / servo period relation, as tp3mod */
@@ -4186,6 +4187,45 @@ static int lmax_positive(const char *ini, const char *sec, const char *tag, doub
     return st;
 }
 
+/* Does the machine file give a jerk limit anywhere: [TRAJ], an axis or
+ * a joint? A word that is no number above 0 is none. */
+static int ini_has_jerk(const char *ini)
+{
+    char sec[16];
+    double x;
+    int i;
+
+    if ((iniFindDouble(ini, "MAX_LINEAR_JERK", "TRAJ", &x) == 0 && x > 0.0) ||
+            (iniFindDouble(ini, "MAX_ANGULAR_JERK", "TRAJ", &x) == 0 && x > 0.0)) {
+        return 1;
+    }
+    for (i = 0; i < TPN_NAX + EMCMOT_MAX_JOINTS; i++) {
+        if (i < TPN_NAX) {
+            snprintf(sec, sizeof sec, "AXIS_%c", "XYZABCUVW"[i]);
+        } else {
+            snprintf(sec, sizeof sec, "JOINT_%d", i - TPN_NAX);
+        }
+        if (iniFindDouble(ini, "MAX_JERK", sec, &x) == 0 && x > 0.0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* What the user has to know about the jerk limits, said once at the
+ * start, or 0. ptype: [TRAJ]PLANNER_TYPE of the machine file. Which of
+ * the lines go into the window of LinuxCNC too: tp3log */
+static const char *jerk_message(const char *ini, int ptype)
+{
+    if (!ini_has_jerk(ini)) {
+        return "tp3: this machine file has no jerk limit: the axes start and stop hard. Write MAX_JERK at every axis and every joint.\n";
+    }
+    if (ptype != 1) {
+        return "tp3: the jerk limits of this machine file do not count, because PLANNER_TYPE is not 1. Write PLANNER_TYPE = 1 in [TRAJ] to use them.\n";
+    }
+    return 0;
+}
+
 /* the whole text as a positive integer, ASCII blanks around it allowed; a sign, point, suffix or overflow is refused (0) */
 static int parse_u64_strict(const char *s, uint64_t *out)
 {
@@ -5372,6 +5412,7 @@ int main(int argc, char **argv)
                     blend_shape == TP3_SHAPE_H7 ? "" : ", length along the blend 2, 2.25 or 2.5 half lengths, chosen per corner");
         }
     }
+    const char *jerk_say = 0;
     {   /* L_max, once, here (off the loop); the publog header carries it. : a refusal ends the start before hal_ready */
         const char *ini = getenv("INI_FILE_NAME");
         pub_lmax_res lm;
@@ -5381,6 +5422,9 @@ int main(int argc, char **argv)
             return 1;
         }
         pub_lmax = fmin(lm.L_max, 0.5 * TP3_S_PIECE);
+        /* PLANNER_TYPE 1 taken back for a TRAJ jerk below 1 is still 1
+         * in the file */
+        jerk_say = jerk_message(ini, strncmp(lm.type_src, "demoted", 7) ? lm.planner_type : 1);
         tp3_log_note("tp3planner: L_max source=INI+tp3_axis_limits ini=%s planner_type=%d type_source=%s T_ns=%llu T_source=%s"
                 " V=%.17g V_source=%s A=%.17g A_source=%s J=%.17g J_source=%s need=%.17g L_max=%.17g\n",
                 ini, lm.planner_type, lm.type_src, (unsigned long long)lm.T_ns, lm.T_src, lm.V, lm.V_src, lm.A, lm.A_src,
@@ -5432,9 +5476,13 @@ int main(int argc, char **argv)
     atomic_thread_fence(memory_order_acquire);
     if (shm->h.magic != TP3_SHM_MAGIC || shm->h.version != TP3_SHM_VERSION || shm->h.size != sizeof(tp3_seg_i) || shm->h.which != TP3_SEG_I ||
             segc->h.magic != TP3_SHM_MAGIC || segc->h.version != TP3_SHM_VERSION || segc->h.size != sizeof(tp3_seg_c) || segc->h.which != TP3_SEG_C) {
-        fprintf(stderr, "tp3planner: tp3mod shared memory has another layout (Seg-I magic %x version %u size %u, Seg-C magic %x version %u size %u; want version %u, sizes %u %u)\n",
-                shm->h.magic, shm->h.version, shm->h.size, segc->h.magic, segc->h.version, segc->h.size, TP3_SHM_VERSION,
-                (unsigned)sizeof(tp3_seg_i), (unsigned)sizeof(tp3_seg_c));
+        const int never = !shm->h.magic || !segc->h.magic;
+        if (!never) {
+            fprintf(stderr, "tp3planner: tp3mod shared memory has another layout (Seg-I magic %x version %u size %u, Seg-C magic %x version %u size %u; want version %u, sizes %u %u)\n",
+                    shm->h.magic, shm->h.version, shm->h.size, segc->h.magic, segc->h.version, segc->h.size, TP3_SHM_VERSION,
+                    (unsigned)sizeof(tp3_seg_i), (unsigned)sizeof(tp3_seg_c));
+        }
+        tp3_shm_say("tp3planner", never, TP3_SHM_VERSION);
         rtapi_shmem_delete(segc_id, comp_id);
         rtapi_shmem_delete(shm_id, comp_id);
         hal_exit(comp_id);
@@ -5573,6 +5621,10 @@ int main(int argc, char **argv)
         }
     }
     tp3_log_switch();
+    /* into session.txt, where tp3log reads it */
+    if (jerk_say) {
+        fputs(jerk_say, stderr);
+    }
     if (ranked) keep_turns();
     hal_ready(comp_id);
 

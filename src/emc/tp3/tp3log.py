@@ -233,13 +233,23 @@ class Session:
     """the messages of planner and checker, as they come"""
 
     def __init__(self, path):
-        self.path, self.at, self.rest = path, 0, b""
+        self.path, self.at, self.rest, self.mark = path, 0, b"", b""
+        # Line 1 of the file says when the checker began it: "session <ms since the PC was started> <boot id>". The checker is
+        # started behind this helper: an older line, another boot id or none is a file of the run before, which is not read
+        with open("/proc/self/stat") as f:
+            self.since = int(f.read().rpartition(")")[2].split()[19]) * 1000 // os.sysconf("SC_CLK_TCK")
+        with open("/proc/sys/kernel/random/boot_id", "rb") as f:
+            self.boot = f.read().strip()
 
     def lines(self):
         try:
             with open(self.path, "rb") as f:
-                if os.fstat(f.fileno()).st_size < self.at:
-                    self.at, self.rest = 0, b""         # begun anew
+                mark = f.readline(128)
+                w = mark.split()
+                if not (mark.endswith(b"\n") and len(w) == 3 and w[0] == b"session" and w[1].isdigit() and int(w[1]) >= self.since and w[2] == self.boot):
+                    return []
+                if mark != self.mark:
+                    self.mark, self.at, self.rest = mark, len(mark), b""    # begun anew
                 f.seek(self.at)
                 t = f.read(1 << 22)
         except OSError:
@@ -501,9 +511,14 @@ def main():
         """what planner and checker have said since the last look: counted, and shown when it is for the user"""
         new = session.lines() if logs else []
         for l in new:
-            if l.startswith("tp3: this PC is slow "):          # once in a session: into the window, too
+            # Into the window too, once in a session each. Most old
+            # machine files have no PLANNER_TYPE and no jerk limit: they
+            # hear of that on the terminal and in the log only
+            if (l.startswith(("tp3: this PC is slow ", "tp3: the jerk limits of "))
+                    or l.startswith("tp3: this machine file has no jerk limit")
+                    and (ini.find("TRAJ", "PLANNER_TYPE") or "").split()[:1] == ["1"]):
                 tell(l)
-            elif not DETAIL.match(l) and not FIGURES.match(l):
+            elif not l.startswith("terminal: ") and not DETAIL.match(l) and not FIGURES.match(l):
                 say(plain(l))
             c["reports"] += l.startswith("tp3chk: REPORT")
             c["refusals"] += l.startswith("tp3chk: why rec")

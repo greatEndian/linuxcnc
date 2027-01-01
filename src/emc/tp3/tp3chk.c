@@ -4233,7 +4233,7 @@ static int run_online(const char *statp, long cycle_us, int prio)
     if (!hdr_ok(si, sizeof(tp3_seg_i), TP3_SEG_I) || !hdr_ok(sc, sizeof(tp3_seg_c), TP3_SEG_C) || !hdr_ok(sv, sizeof(tp3_seg_v), TP3_SEG_V) || !hdr_ok(ss, sizeof(tp3_seg_s), TP3_SEG_S) ||
         si->h.checked_writer > 1u || si->h.checked_writer != sc->h.checked_writer ||
         si->h.checked_writer != sv->h.checked_writer || si->h.checked_writer != ss->h.checked_writer) {
-        fprintf(stderr, "tp3chk: the tp3mod segments have another layout (version %u wanted)\n", TP3_SHM_VERSION);
+        tp3_shm_say("tp3chk", !si->h.magic || !sc->h.magic || !sv->h.magic || !ss->h.magic, TP3_SHM_VERSION);
         hal_exit(comp);
         return 1;
     }
@@ -4607,6 +4607,9 @@ int main(int argc, char **argv)
     unsigned cidx = 0;
     uint64_t epoch = 0;
     double horizon = 0.0;
+    /* the plain run (no -o, -O, -R) begins session.txt first of all, before anything can refuse the start: nothing of the run before stays */
+    for (i = 1; i < argc && strcmp(argv[i], "-o") && strcmp(argv[i], "-O") && strcmp(argv[i], "-R"); i++) {}
+    if (i >= argc) tp3_log_start(1);
     if (!cells_map()) { fprintf(stderr, "tp3chk: no memory for the cell table\n"); return 1; }
     for (i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "-o") && i + 1 < argc) outp = argv[++i];
@@ -4698,7 +4701,6 @@ int main(int argc, char **argv)
     if (od_cap > SIZE_MAX / record_bytes) return 2;
     od_cap *= record_bytes;
     plain_start = !casep && !outp && !od_r;
-    if (plain_start) tp3_log_start(1);
     tp3_log_note("tp3chk: mode %s\n", dev_report_only ? "DEVELOPMENT (only an incomplete safe stop refuses)" : dev_mode ? "STRICT" : "STRICT, OLD RULES");
     if (exact_period && (casep || outp || od_r) && (!outp || (!casep && !od_r))) {      /* online without -o and -R: the plain run, it writes nothing */
         fprintf(stderr, "tp3chk: exact-ns needs -o and an online -R capture\n");
