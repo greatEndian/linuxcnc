@@ -7263,6 +7263,7 @@ uint64_t tp3_prod_act(double *ms, double *feed)
     return atomic_load_explicit(&w[TP3_X4R_ACT_ISEQ], memory_order_relaxed);
 }
 
+int tp3_prod_clock(clockid_t *id) { return thr_ok ? pthread_getcpuclockid(thr, id) : -1; }
 int tp3_prod_dry(void)              /* tp3_prod.h; the caller is the thread that appends and closes */
 {
     const int n = atomic_load_explicit(&job_state, memory_order_acquire) == 2 ? atomic_load_explicit(&open_dry, memory_order_relaxed) : 0;

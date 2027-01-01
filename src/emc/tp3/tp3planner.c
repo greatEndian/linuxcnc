@@ -36,6 +36,7 @@
 #include <pthread.h>
 #include <unistd.h>
 #include <time.h>
+#include <dirent.h>
 #include <errno.h>
 #include <sys/mman.h>
 #include <sys/prctl.h>
@@ -5132,6 +5133,83 @@ static void keep_turns(void)
     if (!keeper_on) fprintf(stderr, "tp3planner: no thread that keeps the turns: a program that is too much for this PC can end with reason 2\n");
 }
 
+
+/* ACCOUNT OF PROCESSOR TIME. This thread (SCHED_FIFO 19, up to 22 while boosted by keep_turns) shares its processor with the step producer (21)
+ * and, on three cores, with the checker (20). Linux stops all realtime threads of a processor when together they reach sched_rt_runtime_us of
+ * sched_rt_period_us (default 950 of 1000 ms). One tank (at most 10 ms, floor -20 ms) is filled once at planner start and runs on across epochs:
+ * it fills at runtime/period - 0.05 (0.90) of real time and drains by what these threads use; when at or below zero this thread sleeps in 1 ms steps
+ * until 1 ms is back (at most 10 steps per call), beating chunk_hb after each step and breaking out when rt_epoch changes or quit is set. When the
+ * producer alone uses more than allowed, this thread cannot cap it: work_batch (tp3_prod.c) is the answer there, and the -20 ms floor limits debt. */
+static double time_allowed, time_tank;
+static long long time_last_wall, time_last_cpu;
+static clockid_t prod_clk, chk_clk;
+static int prod_clk_ok, chk_clk_ok;
+
+static long long clk_ns(clockid_t id)
+{
+    struct timespec ts;
+    return clock_gettime(id, &ts) == 0 ? (long long)ts.tv_sec * 1000000000LL + ts.tv_nsec : 0;
+}
+
+static long long cpu_used_ns(void)
+{
+    return clk_ns(CLOCK_THREAD_CPUTIME_ID) + (prod_clk_ok ? clk_ns(prod_clk) : 0) + (chk_clk_ok ? clk_ns(chk_clk) : 0);
+}
+
+static void time_charge(void)
+{
+    long long w = clk_ns(CLOCK_MONOTONIC), c = cpu_used_ns();
+    double dw = (double)(w - time_last_wall), dc = (double)(c - time_last_cpu);
+    time_last_wall = w; time_last_cpu = c;
+    time_tank = fmin(10e6, fmax(-20e6, time_tank + time_allowed * fmax(0.0, dw) - fmax(0.0, dc)));
+}
+
+static int leave_time(void)
+{
+    if (time_allowed <= 0.0) return 0;
+    time_charge();
+    if (time_tank > 0.0) return 0;
+    for (int ms = 0; ms < 10 && time_tank < 1e6 && !quit; ms++) {
+        if (atomic_load_explicit(&shm->rt_epoch, memory_order_acquire) != epoch) break;
+        sleep_ms(1);
+        atomic_fetch_add_explicit(&shm->chunk_hb, 1, memory_order_relaxed);
+        time_charge();
+    }
+    return 1;
+}
+
+static void time_init(int ranked)
+{
+    long rt = -1, per = 0;
+    FILE *f;
+    if (!ranked) return;
+    if ((f = fopen("/proc/sys/kernel/sched_rt_runtime_us", "r"))) { if (fscanf(f, "%ld", &rt) != 1) rt = -1; fclose(f); }
+    if ((f = fopen("/proc/sys/kernel/sched_rt_period_us", "r"))) { if (fscanf(f, "%ld", &per) != 1) per = 0; fclose(f); }
+    if (rt < 0 || per <= 0 || (double)rt / (double)per <= 0.05) return;
+    time_allowed = (double)rt / (double)per - 0.05;
+    prod_clk_ok = tp3_prod_clock(&prod_clk) == 0;
+    if (tp3_prod_shared) {
+        DIR *d = opendir("/proc");
+        if (d) {
+            for (struct dirent *e; (e = readdir(d)); ) {
+                char *end, p[64], nm[32];
+                long pid = strtol(e->d_name, &end, 10);
+                if (*end || pid <= 0) continue;
+                snprintf(p, sizeof p, "/proc/%ld/comm", pid);
+                if ((f = fopen(p, "r"))) {
+                    int ok = fgets(nm, sizeof nm, f) && strcmp(nm, "tp3chk\n") == 0;
+                    fclose(f);
+                    if (ok && clock_getcpuclockid((pid_t)pid, &chk_clk) == 0) { chk_clk_ok = 1; break; }
+                }
+            }
+            closedir(d);
+        }
+    }
+    time_tank = 10e6;
+    time_last_wall = clk_ns(CLOCK_MONOTONIC);
+    time_last_cpu = cpu_used_ns();
+}
+
 int main(int argc, char **argv)
 {
 #ifndef TP3G_PLAIN
@@ -5626,6 +5704,7 @@ int main(int argc, char **argv)
         fputs(jerk_say, stderr);
     }
     if (ranked) keep_turns();
+    time_init(ranked);
     hal_ready(comp_id);
 
     tp3_intake_ring *in = &shm->intake;
@@ -5638,6 +5717,9 @@ int main(int argc, char **argv)
              * flushed the chunk ring and says where the path starts */
             reset_epoch(e, shm->s_base);
             atomic_store_explicit(&shm->wk_epoch, e, memory_order_relaxed);
+        }
+        if (leave_time() && (quit || atomic_load_explicit(&shm->rt_epoch, memory_order_acquire) != epoch)) {
+            continue;
         }
         pace_pass(atomic_load_explicit(&in->prod, memory_order_relaxed));
         reserve_pin();
@@ -5655,6 +5737,17 @@ int main(int argc, char **argv)
                 if (atomic_load_explicit(&shm->rt_epoch, memory_order_acquire) != epoch) {
                     waits = 1;
                     break;
+                }
+                if (leave_time()) {
+                    if (quit || atomic_load_explicit(&shm->rt_epoch, memory_order_acquire) != epoch) {
+                        waits = 1;
+                        break;
+                    }
+                    cons = atomic_load_explicit(&in->cons, memory_order_relaxed);
+                    prod = atomic_load_explicit(&in->prod, memory_order_acquire);
+                    if (cons == prod) {
+                        break;
+                    }
                 }
                 pace_pass(prod);                /* with thousands of lines waiting the planner stays in this loop for seconds: the clock, the place of the machine and the pace of the lines are followed here as well */
                 if (gw_on) {

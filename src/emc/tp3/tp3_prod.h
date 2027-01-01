@@ -15,6 +15,7 @@
 #ifndef TP3_PROD_H
 #define TP3_PROD_H
 #include <stdint.h>
+#include <time.h>
 #include "tp3g_intake.h"
 #include "tp3_rprime.h"
 
@@ -176,6 +177,7 @@ void tp3g_axis_unit(double mm);             /* tp3g_axis.c: the machine's unit o
 int tp3_prod_open_ok(const uint64_t *rowq, int n);     /* 1 = an open job can start with these n rows (row k lies in chunk rowq[k]): its start record can name an end */
 double tp3_prod_reserve(void);                          /* the least time in ms that was left of the calculated motion when the next came, since the last call; HUGE_VAL: none came */
 uint64_t tp3_prod_act(double *ms, double *feed);        /* the move realtime is in, 0 = none yet; its clock, and the feed factor in effect, 0 in a pause: from its report (at most 2 ms old), for estimates only */
+int tp3_prod_clock(clockid_t *id);
 int tp3_prod_dry(void);         /* 1 = the running open job needs path beyond all rows handed over so far, and the machine stands (or has not been started on it): only new rows change that */
 /* (R-A): the open-prefix job (tp3_prod.c) */
 int tp3_prod_post_open(const tp3g_ho_job *j, const tp3_rp_row *rowR, const uint64_t *rowq, const uint64_t *rowi, const uint8_t *rowz, uint64_t chunk_prod, uint64_t chunk_next, uint64_t ev_chunk, int whole);     /* rowz = 1: the row ends at a planned stop inside the job */     /* chunk_next = the seq of the chunk that comes after the ring count chunk_prod; whole = 1: these are all rows of the job, it is closed with the post */
