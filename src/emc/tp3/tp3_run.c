@@ -275,7 +275,7 @@ static int width_at(tp3_run *r, unsigned j)
     }
     /* The search below ends at the widest width that the points and the tolerance allow, whether the average is easy or not, and it looks at some ten widths for that, twice: once in vain, one line
      * too early. On a dense path that width is the same from point to point. So where the point before has it, or nearly: while the line that limits it ahead is not there and all that is known is inside
-     * the tolerance, this point waits for that line; with it the widest width is taken at once where it is inside the tolerance. Everywhere else the search decides as before */
+     * the tolerance, this point waits for that line, unless what is known reaches as far as the widest width does; then, and with that line, the widest width is taken at once where it is inside the tolerance. Everywhere else the search decides as before */
     if (j > r->lo && line(r, j - 1)->a > 0.0) {
         double x = widest_back(r, j, s);
         if (RUN_UP * line(r, j - 1)->a >= x) {
@@ -288,7 +288,11 @@ static int width_at(tp3_run *r, unsigned j)
             } else if (open_end(r)) {
                 const double k = fmin(x, (known(r) - s) / 1.5);
                 if (k >= h && within(r, s, k)) {
-                    return 0;
+                    if (k < x) {
+                        return 0;               /* the line that limits it is still to come */
+                    }
+                    l->a = x;
+                    return 1;
                 }
             }
         }
