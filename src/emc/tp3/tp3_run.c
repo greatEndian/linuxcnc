@@ -607,6 +607,10 @@ static int lay(tp3_run *r)
         return 0;
     }
     d = RUN_STEP * fmin(a->h, x);
+    n = (int)at(r, a->s) + RUN_ENDS;            /* a piece holds the ends of so many lines: where the average is wider than that, the piece is shorter, not the average narrower */
+    if ((unsigned)n < r->n) {
+        d = fmin(d, line(r, (unsigned)n)->s + 0.5 * line(r, (unsigned)n)->L - a->s);
+    }
     for (n = 0; n < RUN_TRIES; n++) {
         double e = a->s + d;
         const tp3_rline *l;

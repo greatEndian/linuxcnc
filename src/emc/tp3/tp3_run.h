@@ -29,8 +29,8 @@
 #include <stdint.h>
 #include "tpn_geom.h"
 
-#define TP3_RUN_LINES 256       /* lines held at most */
-#define TP3_RUN_SIDE 48         /* points the average looks at to one side at most */
+#define TP3_RUN_LINES 1024      /* lines held at most */
+#define TP3_RUN_SIDE 96         /* points the average looks at to one side at most */
 #define TP3_RUN_NARROW 16       /* places between the points where it had to be narrower */
 #define TP3_RUN_VIEW 4          /* pieces that are made faster together. More of them bring next to nothing (desk model: 3 to 8 within 3 % of the time), and the start of the curve waits for them */
 

@@ -364,6 +364,7 @@ static struct {
     double now;                 /* realtime's clock, ms */
     uint64_t n, n0;             /* lines so far; where the measurement began, */
     double t0, last, gap;       /* the clock then, at the last line, and the longest wait between two lines since then, ms */
+    double seen;                /* the clock when it last looked and found no new line: only so far a wait is known to be one. Lines that came while the planner was busy came at their pace */
     int first;                  /* the next line is the first one of a program */
     double line;                /* s per line, 0 = not known yet */
     double sent, done;          /* s for all chunks so far, at the programmed feed or the lower limit: up to the last one that is out, and up to the one the machine is in */
@@ -507,6 +508,7 @@ static void pace_pass(uint64_t n)
     pace.gone += 1e-3 * fmax(0.0, now - pace.now) * feed;
     pace.now = now;
     if (n == pace.n) {
+        pace.seen = now;
         return;
     }
     if (pace.first || end_iseq_load() == pace.n) {      /* the first line of a program, or LinuxCNC waited for the machine: that time is not the pace of its lines */
@@ -514,10 +516,10 @@ static void pace_pass(uint64_t n)
         pace.t0 += now - pace.last;
         pace.n0 += n - pace.n;                          /* nor the lines that came together behind it: how far apart is not known */
     } else {
-        pace.gap = fmax(pace.gap, now - pace.last);
+        pace.gap = fmax(pace.gap, pace.seen - pace.last);
     }
     pace.n = n;
-    pace.last = now;
+    pace.last = pace.seen = now;
     if (n - act < TP3_INTAKE_SLOTS - 100) {
         if (n - pace.n0 < PACE_LINES || now - pace.t0 < PACE_SPAN) {
             return;
@@ -5582,6 +5584,7 @@ int main(int argc, char **argv)
                     waits = 1;
                     break;
                 }
+                pace_pass(prod);                /* with thousands of lines waiting the planner stays in this loop for seconds: the clock, the place of the machine and the pace of the lines are followed here as well */
                 if (gw_on) {
                     gw_poll(out);
                 }
