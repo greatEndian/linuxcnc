@@ -3,8 +3,12 @@
 loadrt trivkins coordinates=xz
 loadrt [EMCMOT]EMCMOT servo_period_nsec=[EMCMOT]SERVO_PERIOD num_joints=[KINS]JOINTS
 loadrt limit2 names=spindle-ramp
-loadrt scale names=spindle-slip,spindle-rps,spindle-twice
-loadrt mux2 names=spindle-lost,spindle-gap,spindle-pulse,spindle-sparse
+loadrt scale names=spindle-slip,spindle-rps,spindle-twice,spindle-counts,spindle-count-rps
+loadrt mux2 names=spindle-lost,spindle-gap,spindle-pulse,spindle-sparse,spindle-enc
+loadrt integ names=spindle-revs
+loadrt conv_real_sint names=spindle-count
+loadrt conv_sint_real names=spindle-count-real
+loadrt ddt names=spindle-count-rate
 loadrt not names=spindle-other
 loadrt edge names=spindle-gap-once
 loadrt near names=spindle-near
@@ -12,6 +16,13 @@ loadrt sampler depth=32000 cfg=fffffs
 addf spindle-ramp servo-thread
 addf spindle-slip servo-thread
 addf spindle-rps servo-thread
+addf spindle-revs servo-thread
+addf spindle-counts servo-thread
+addf spindle-count servo-thread
+addf spindle-count-real servo-thread
+addf spindle-count-rate servo-thread
+addf spindle-count-rps servo-thread
+addf spindle-enc servo-thread
 addf spindle-lost servo-thread
 addf spindle-gap-once servo-thread
 addf spindle-other servo-thread
@@ -39,7 +50,17 @@ net spindle-cmd spindle.0.speed-out => spindle-ramp.in spindle-near.in1 sampler.
 net spindle-goal spindle-ramp.out => spindle-slip.in
 net spindle-rpm spindle-slip.out => spindle-rps.in spindle-near.in2
 # in1 stays 0: the measured speed when its signal is lost
-net spindle-true spindle-rps.out => spindle-lost.in0 sampler.0.pin.3
+net spindle-true spindle-rps.out => spindle-enc.in0 spindle-revs.in sampler.0.pin.3
+# for part j the measured speed is made of the whole counts of each cycle, as of an encoder with 1000 lines (4000 counts per revolution)
+setp spindle-counts.gain 4000
+setp spindle-count-rps.gain 0.00025
+net spindle-turned spindle-revs.out => spindle-counts.in
+net spindle-count-fine spindle-counts.out => spindle-count.in
+net spindle-count-whole spindle-count.out => spindle-count-real.in
+net spindle-count-value spindle-count-real.out => spindle-count-rate.in
+net spindle-count-per-s spindle-count-rate.out => spindle-count-rps.in
+net spindle-enc-rps spindle-count-rps.out => spindle-enc.in1
+net spindle-signal spindle-enc.out => spindle-lost.in0
 # a gap in the signal: a rising edge of spindle-gap-once.in makes the measured speed 0 for one servo cycle
 setp spindle-gap-once.in-edge 0
 setp spindle-gap-once.out-width-ns [EMCMOT]SERVO_PERIOD

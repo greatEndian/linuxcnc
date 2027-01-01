@@ -1132,11 +1132,11 @@ static double rev_commanded(const spindle_status_t *sp, double x)
 static int cycles_of_ms(long p) { return p < 999000 ? (int)((999000 + p - 1) / p) : 1; }
 
 /* The measured speed of a spindle in rev/s, without its sign: the mean of the last ms. At a short servo period one reading jumps by a whole count of the encoder (4 % at 125 us, 3000 rpm and 4096 counts), and a tool with
- * limited jerk then follows the value that comes most often, not the mean. A spindle that turns does not stand within a ms: 0 or no number for at most that long is a gap in the signal (a count that came late, a lost frame),
- * and the mean of before goes on over it. From then on 0 and no number count at once, as they do for a spindle that stood before.
+ * limited jerk then follows the value that comes most often, not the mean. A spindle that turns does not stand within a ms: 0 or no number for at most that long (whole servo cycles fitting in 1 ms, none above 1 ms)
+ * is a gap in the signal (a count that came late, a lost frame), and the mean of before goes on over it. From then on 0 and no number count at once, as they do for a spindle that stood before.
  * A gap is still a reading without a turn: an encoder with less than one count per cycle shows 0 again and again, and the readings between them are that much too high. So the speed is the mean of the good
- * readings times the share of good readings among the last REV_SEEN: one lost reading costs 1.6 % for that long, and zeros that come again and again cannot make the tool too fast. Once per cycle.
- * BOUND: REV_MS readings */
+ * readings times the share of good readings among the last REV_SEEN, kept running over pauses too: one lost reading costs 1.6 % for that long, and for a signal made of counts of a spindle that turns evenly,
+ * zeros that come again and again cannot make the tool too fast. Once per cycle. BOUND: REV_MS readings */
 enum { REV_MS = 16, REV_SEEN = 64 };
 static double rev_measured(int spindle, long period)
 {
@@ -1144,22 +1144,22 @@ static double rev_measured(int spindle, long period)
     _Static_assert(REV_SEEN == 64, "one bit of was per reading");
     struct rev_ms *m = &of[spindle];
     const double now = fabs(mot_status->spindle_status[spindle].spindleSpeedIn);
+    const unsigned hold = (unsigned)(1000000L / (period > 0 ? period : 1000000L));      /* whole servo cycles that fit into 1 ms, rounded down; 0 above 1 ms */
     const unsigned most = (unsigned)cycles_of_ms(period > 0 ? period : 1000000);
     unsigned i, k;
 
-    if (m->n && mot_status->heartbeat == m->beat) return m->mean;       /* asked once more in the same servo cycle */
-    if (mot_status->heartbeat - m->beat != 1u) m->n = 0;                /* not asked for a while: what was then says nothing */
+    if (m->seen && mot_status->heartbeat == m->beat) return m->mean;    /* asked once more in the same servo cycle */
+    if (mot_status->heartbeat - m->beat != 1u) { m->n = m->seen = 0; m->was = 0; }      /* not asked for a while: what was then says nothing */
     m->beat = mot_status->heartbeat;
     if (!(now > 0.0) || !tp3_isfinite(now)) {
-        if (m->n && m->gap < most) {            /* a gap of at most 1 ms behind a speed: the spindle still turns */
+        m->was <<= 1;
+        if (m->seen < REV_SEEN) m->seen++;
+        if (m->n && m->gap < hold) {            /* a gap of at most 1 ms behind a speed: the spindle still turns */
             m->gap++;
-            m->was <<= 1;
-            if (m->seen < REV_SEEN) m->seen++;
             return m->mean = m->good * __builtin_popcountll(m->was) / m->seen;
         }
-        m->n = m->seen = 0;
-        m->was = 0;
-        return now;
+        m->n = 0;
+        return m->mean = now;
     }
     m->gap = 0;
     m->was = m->was << 1 | 1u;

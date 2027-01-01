@@ -8,12 +8,14 @@ import linuxcnc_util
 import hal
 import math
 import os
+import shutil
 import sys
+import tempfile
 import time
 
 here = os.path.dirname(os.path.abspath(__file__))
 ini = linuxcnc.ini(os.environ["INI_FILE_NAME"])
-T = 0.001                               # the servo period
+T = int(ini.find("EMCMOT", "SERVO_PERIOD")) * 1e-9    # the servo period
 CUT = 8                                 # the line of the first cut in every program
 X, Z, MEASURED, TRUE, COMMANDED, LINE = range(6)    # the columns of a sample: two speeds in rev/s, the commanded one in rev/min
 
@@ -209,12 +211,82 @@ def part_i():
     check(abs(off) < 0.05, "the chip is %+.1f %% off" % (100.0 * off))
 
 
+# rev/min, mm per revolution, seconds looked at. With 4000 counts per turn (1000 lines), 6 and 3 rev/min give 0.4 and 0.2 counts per 1 ms cycle, and 12 rev/min gives 0.1 counts per 125 us cycle
+J_SPINDLE = ((12, 2.0, 9.0), (6, 2.0, 18.0), (3, 2.0, 28.0))
+
+
+def way_of_one_turn(rows, per):
+    """the longest way of the tool in one turn of the spindle, from any cycle on, in programmed ones; and the turns seen"""
+    revs, way = [0.0], [0.0]
+    for r in rows:
+        revs.append(revs[-1] + r[TRUE] * T)
+        way.append(way[-1] + r[-1] * T)
+    most, j = 0.0, 1
+    for i in range(len(revs)):
+        end = revs[i] + 1.0
+        while j < len(revs) and revs[j] < end:
+            j += 1
+        if j == len(revs):
+            break
+        at = way[j - 1] + (way[j] - way[j - 1]) * (end - revs[j - 1]) / (revs[j] - revs[j - 1])
+        most = max(most, (at - way[i]) / per)
+    return most, revs[-1]
+
+
+def run_for(program, lines, seconds):
+    """run a program until it ends, at most this long behind the begin of the cut; all samples of the cut from its first one, with the speed of the tool as last column"""
+    c.mode(linuxcnc.MODE_AUTO)
+    c.wait_complete()
+    c.program_open(program)
+    faults = hal.get_value("tp3mod.faults")
+    drain()
+    del samples[:]
+    hal.set_p("sampler.0.enable", "1")
+    c.auto(linuxcnc.AUTO_RUN, 1)
+    wait(lambda: s.motion_line == CUT, "the cut")
+    t0 = time.time()
+    wait(lambda: idle() or time.time() - t0 >= seconds, "the end of " + program, seconds + 30)
+    if not idle():
+        c.abort()
+        c.wait_complete()
+        wait(idle, "the abort of " + program)
+    time.sleep(0.05)
+    hal.set_p("sampler.0.enable", "0")
+    drain()
+    check(hal.get_value("tp3mod.faults") == faults, "a fault")
+    return [tuple(b) + (math.hypot(b[X] - a[X], b[Z] - a[Z]) / T,) for a, b in zip(samples, samples[1:]) if b[LINE] in lines]
+
+
+def part_j():
+    """an encoder of 4000 counts per turn at 12, 6 and 3 rev/min: gaps longer than 1 ms come behind every count, and in no turn the tool goes more than 5 % farther than programmed (it may stand)"""
+    worst = []
+    folder = tempfile.mkdtemp()
+    hal.set_p("spindle-enc.sel", "1")
+    try:
+        for rpm, per, seconds in J_SPINDLE:
+            program = os.path.join(folder, "j-%d.ngc" % rpm)
+            with open(program, "w") as f:       # the first line of the cut is line CUT
+                f.write("(part j)\nG21 G18 G90 G40 G49 G8\nG64 P0.01\nG0 X10 Z0\nG97 S%d M3\nG95 F%g\nG4 P0.2\nG1 Z-20\nG0 X20\nG94 F200\nM5\nM2\n" % (rpm, per))
+            rows = run_for(program, (CUT,), seconds)
+            ratio, turns = way_of_one_turn(rows, per)
+            zeros = sum(r[MEASURED] == 0.0 for r in rows)
+            sys.stderr.write("J rpm=%d ratio=%.4f turns=%.2f zero_cycles=%d cycles=%d way_mm=%.3f\n"
+                             % (rpm, ratio, turns, zeros, len(rows), sum(r[-1] for r in rows) * T))
+            check(turns >= 1.0, "less than one turn seen")
+            worst.append((ratio, rpm))
+    finally:
+        hal.set_p("spindle-enc.sel", "0")
+        shutil.rmtree(folder)
+    ratio, rpm = max(worst)
+    check(ratio <= 1.05, "at %d rev/min the tool goes %.3f times the programmed way in one turn" % (rpm, ratio))
+
+
 c.state(linuxcnc.STATE_ESTOP_RESET)
 c.state(linuxcnc.STATE_ON)
 c.home(-1)
 c.wait_complete()
 l.wait_for_home([1, 1, 0, 0, 0, 0, 0, 0, 0])
-for name, part in (("a", part_a), ("b", part_b), ("c", part_c), ("d", part_d), ("e", part_e), ("f", part_f), ("g", part_g), ("h", part_h), ("i", part_i)):
+for name, part in (("a", part_a), ("b", part_b), ("c", part_c), ("d", part_d), ("e", part_e), ("f", part_f), ("g", part_g), ("h", part_h), ("i", part_i), ("j", part_j)):
     try:
         part()
         print("part %s: ok" % name)
