@@ -5331,6 +5331,14 @@ int main(int argc, char **argv)
             }
             ax_on = (int)n;
         }
+#ifdef TP3G_PLAIN  /* two processors, no word in the file: one limit */
+        if (sysconf(_SC_NPROCESSORS_ONLN) <= 2 && (!ini || !*ini ||
+          iniFindString(ini, "AXIS_LIMITS", "TP3", txt, sizeof txt))) {
+            ax_on = 0; tp3_log_note("tp3planner: one common limit "
+      "along the path, because this PC has two processors without "
+      "AVX2. [TP3]AXIS_LIMITS = 1 in the machine file changes that\n");
+        } else
+#endif
         if (ax_on && !tp3g_axis_able()) {
             fprintf(stderr, "tp3planner: [TP3]AXIS_LIMITS %d: not used, this processor has no AVX2 and FMA: one common limit along the path\n", ax_on);
         } else {
