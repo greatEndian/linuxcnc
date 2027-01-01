@@ -149,12 +149,72 @@ def part_e():
     check(abs(off) < 0.05, "the chip is %+.1f %% off" % (100.0 * off))
 
 
+def gap():
+    """the measured speed is 0 for one servo cycle"""
+    hal.set_p("spindle-gap-once.in", "0")
+    time.sleep(0.01)
+    hal.set_p("spindle-gap-once.in", "1")
+
+
+def gaps(cut):
+    """the cycles of a cut in which the measured speed was 0 while the spindle turned"""
+    return [k for k, r in enumerate(cut) if r[MEASURED] == 0.0 and r[TRUE] > 1.0]
+
+
+def part_f():
+    """one servo cycle without a measured speed in a cut that stands alone: a spindle does not stop within a cycle, so the tool goes on"""
+    cut = run("turn.ngc", ((1.0, gap),))
+    lost = gaps(cut)
+    check(len(lost) == 1, "the measured speed was 0 in %d cycles, not in one" % len(lost))
+    slow = min(r[-1] / (0.1 * r[TRUE]) for r in cut)
+    check(slow > 0.97, "the tool goes down to %.0f %% of its speed" % (100.0 * slow))
+
+
+def part_g():
+    """the same in a contour"""
+    cut = run("contour.ngc", ((0.5, gap),), (CUT, CUT + 1, CUT + 2))
+    lost = gaps(cut)
+    check(len(lost) == 1, "the measured speed was 0 in %d cycles, not in one" % len(lost))
+    off = max((r[-1] / (0.2 * r[TRUE]) - 1.0 for r in cut), key=abs)
+    check(abs(off) < 0.05, "the chip is %+.1f %% off" % (100.0 * off))
+
+
+def sparse():
+    """from now on every second servo cycle reads 0 and the others twice the speed: an encoder with less than one count per cycle"""
+    hal.set_p("spindle-sparse.sel", "1")
+
+
+def sparse_cut(program, at, per, lines=(CUT,)):
+    """the largest error of the chip, 0.3 s behind the begin of such a signal: by then the last 64 readings are all of that kind"""
+    try:
+        cut = run(program, ((at, sparse),), lines)
+    finally:
+        hal.set_p("spindle-sparse.sel", "0")
+    first = next(k for k, r in enumerate(cut) if r[MEASURED] > 1.5 * r[TRUE])
+    rest = cut[first + 300:]
+    check(len(rest) > 300, "only %d cycles of the cut with such a signal" % len(rest))
+    check(sum(1 for r in rest if r[MEASURED] == 0.0) > 0.4 * len(rest), "the signal is not 0 in every second cycle")
+    return max((r[-1] / (per * r[TRUE]) - 1.0 for r in rest), key=abs)
+
+
+def part_h():
+    """a signal that is 0 in every second cycle while the spindle turns steadily: the zeros are readings, not gaps, and the tool goes with the mean of all of them"""
+    off = sparse_cut("turn.ngc", 0.5, 0.1)
+    check(abs(off) < 0.05, "the chip is %+.1f %% off" % (100.0 * off))
+
+
+def part_i():
+    """the same in a contour"""
+    off = sparse_cut("contour.ngc", 0.3, 0.2, (CUT, CUT + 1, CUT + 2))
+    check(abs(off) < 0.05, "the chip is %+.1f %% off" % (100.0 * off))
+
+
 c.state(linuxcnc.STATE_ESTOP_RESET)
 c.state(linuxcnc.STATE_ON)
 c.home(-1)
 c.wait_complete()
 l.wait_for_home([1, 1, 0, 0, 0, 0, 0, 0, 0])
-for name, part in (("a", part_a), ("b", part_b), ("c", part_c), ("d", part_d), ("e", part_e)):
+for name, part in (("a", part_a), ("b", part_b), ("c", part_c), ("d", part_d), ("e", part_e), ("f", part_f), ("g", part_g), ("h", part_h), ("i", part_i)):
     try:
         part()
         print("part %s: ok" % name)

@@ -1132,11 +1132,16 @@ static double rev_commanded(const spindle_status_t *sp, double x)
 static int cycles_of_ms(long p) { return p < 999000 ? (int)((999000 + p - 1) / p) : 1; }
 
 /* The measured speed of a spindle in rev/s, without its sign: the mean of the last ms. At a short servo period one reading jumps by a whole count of the encoder (4 % at 125 us, 3000 rpm and 4096 counts), and a tool with
- * limited jerk then follows the value that comes most often, not the mean. 0 and no number count at once. Once per cycle. BOUND: REV_MS readings */
-enum { REV_MS = 16 };
+ * limited jerk then follows the value that comes most often, not the mean. A spindle that turns does not stand within a ms: 0 or no number for at most that long is a gap in the signal (a count that came late, a lost frame),
+ * and the mean of before goes on over it. From then on 0 and no number count at once, as they do for a spindle that stood before.
+ * A gap is still a reading without a turn: an encoder with less than one count per cycle shows 0 again and again, and the readings between them are that much too high. So the speed is the mean of the good
+ * readings times the share of good readings among the last REV_SEEN: one lost reading costs 1.6 % for that long, and zeros that come again and again cannot make the tool too fast. Once per cycle.
+ * BOUND: REV_MS readings */
+enum { REV_MS = 16, REV_SEEN = 64 };
 static double rev_measured(int spindle, long period)
 {
-    static struct rev_ms { double v[REV_MS], mean; uint64_t beat; unsigned n; } of[EMCMOT_MAX_SPINDLES];
+    static struct rev_ms { double v[REV_MS], good, mean; uint64_t beat, was; unsigned n, gap, seen; } of[EMCMOT_MAX_SPINDLES];        /* was: bit k = the reading k cycles ago was a good one */
+    _Static_assert(REV_SEEN == 64, "one bit of was per reading");
     struct rev_ms *m = &of[spindle];
     const double now = fabs(mot_status->spindle_status[spindle].spindleSpeedIn);
     const unsigned most = (unsigned)cycles_of_ms(period > 0 ? period : 1000000);
@@ -1146,15 +1151,26 @@ static double rev_measured(int spindle, long period)
     if (mot_status->heartbeat - m->beat != 1u) m->n = 0;                /* not asked for a while: what was then says nothing */
     m->beat = mot_status->heartbeat;
     if (!(now > 0.0) || !tp3_isfinite(now)) {
-        m->n = 0;
+        if (m->n && m->gap < most) {            /* a gap of at most 1 ms behind a speed: the spindle still turns */
+            m->gap++;
+            m->was <<= 1;
+            if (m->seen < REV_SEEN) m->seen++;
+            return m->mean = m->good * __builtin_popcountll(m->was) / m->seen;
+        }
+        m->n = m->seen = 0;
+        m->was = 0;
         return now;
     }
+    m->gap = 0;
+    m->was = m->was << 1 | 1u;
+    if (m->seen < REV_SEEN) m->seen++;
     m->v[m->n++ % REV_MS] = now;
     if (m->n == 2 * REV_MS) m->n = REV_MS;      /* full: it does not count on (a spindle may turn for weeks), the places in v stay the same */
     k = m->n < most ? m->n : most;
     if (k > REV_MS) k = REV_MS;
-    for (i = 2, m->mean = now; i <= k; i++) m->mean += m->v[(m->n - i) % REV_MS];
-    return m->mean /= k;
+    for (i = 2, m->good = now; i <= k; i++) m->good += m->v[(m->n - i) % REV_MS];
+    m->good /= k;
+    return m->mean = m->good * __builtin_popcountll(m->was) / m->seen;
 }
 
 /* FEED PER REVOLUTION. A step is driven REV_AHEAD ms behind the measurement it is made with: a changed factor acts within T7 (32 ms), stands for a batch of steps (8 ms, 4 on the average), and LinuxCNC interpolates the position (2.5 ms). So these moves go with the speed the
