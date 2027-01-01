@@ -274,26 +274,41 @@ static int width_at(tp3_run *r, unsigned j)
         return 0;
     }
     /* The search below ends at the widest width that the points and the tolerance allow, whether the average is easy or not, and it looks at some ten widths for that, twice: once in vain, one line
-     * too early. On a dense path that width is the same from point to point. So where the point before has it, or nearly: while the line that limits it ahead is not there and all that is known is inside
-     * the tolerance, this point waits for that line, unless what is known reaches as far as the widest width does; then, and with that line, the widest width is taken at once where it is inside the tolerance. Everywhere else the search decides as before */
+     * too early. On a dense path that width is the same from point to point. So where the point before has it, or nearly: the search's own steps up are taken at once, each width tested one time, and calm()
+     * is asked only where a finer step can still follow; where a step needs lines that are not known yet, this point waits for them. Everywhere else the search decides as before */
     if (j > r->lo && line(r, j - 1)->a > 0.0) {
         double x = widest_back(r, j, s);
         if (RUN_UP * line(r, j - 1)->a >= x) {
-            if (j + TP3_RUN_SIDE + 1 < r->n) {
+            const int there = j + TP3_RUN_SIDE + 1 < r->n;
+            if (there) {
                 x = fmin(x, (line(r, j + TP3_RUN_SIDE + 1)->s - s) / 1.5 * (1.0 - 1e-12));
-                if (x >= h && at(r, s + 1.5 * x) - j <= TP3_RUN_SIDE && j - at(r, s - 1.5 * x) <= TP3_RUN_SIDE && within(r, s, x)) {
-                    l->a = x;
-                    return 1;
-                }
-            } else if (open_end(r)) {
-                const double k = fmin(x, (known(r) - s) / 1.5);
-                if (k >= h && within(r, s, k)) {
-                    if (k < x) {
-                        return 0;               /* the line that limits it is still to come */
+            }
+            if (x >= h && (there ? at(r, s + 1.5 * x) - j <= TP3_RUN_SIDE && j - at(r, s - 1.5 * x) <= TP3_RUN_SIDE : open_end(r)) && within(r, s, h)) {
+                double w = h, g, asked = 0.0;
+                for (; RUN_UP * w <= x; w = RUN_UP * w) {
+                    if (s + 1.5 * (RUN_UP * w) > known(r)) {
+                        return 0;
                     }
-                    l->a = x;
-                    return 1;
+                    if (!within(r, s, RUN_UP * w)) {
+                        break;
+                    }
                 }
+                for (g = sqrt(RUN_UP); g > RUN_FINE; g = sqrt(g)) {
+                    if (g * w <= x) {
+                        if (w != asked && calm(r, s, w, v)) {
+                            break;
+                        }
+                        asked = w;
+                        if (s + 1.5 * (g * w) > known(r)) {
+                            return 0;
+                        }
+                        if (within(r, s, g * w)) {
+                            w = g * w;
+                        }
+                    }
+                }
+                l->a = w;
+                return 1;
             }
         }
     }
