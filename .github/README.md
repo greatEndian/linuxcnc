@@ -1,7 +1,7 @@
 # LinuxCNC with tp3
 
 This is [LinuxCNC](https://github.com/LinuxCNC/linuxcnc) with one large addition: **tp3**, a trajectory planner with limited jerk.
-An ordinary process works out the motion before the axes need it. A second process checks every step. The realtime part only plays what has passed.
+An ordinary process works out the motion before the axes need it. A second process checks every step. The realtime part plays what has passed. Threads, taps and straight cuts with `G95` it drives itself, along a path that was checked before.
 
 It stands on the work of others. LinuxCNC comes from its many authors. Parts of the geometry, the roundings, the limit projection and the spindle follower come from **tpnext by [Luca Toniolo](https://github.com/grandixximo/linuxcnc)**, and `G64 E` is based on his work too.
 
@@ -13,6 +13,7 @@ It stands on the work of others. LinuxCNC comes from its many authors. Parts of 
 
 | Update | What it brought |
 |---|---|
+| 7 | **Roughing or finishing by one word in the program:** `M287 P1` for roughing, `P2` for semi-finishing, `P3` for finishing, each a percentage of the acceleration and the jerk of the machine file. An example machine has it, with buttons and a tab that shows which one is in force: [Three setups](#three-setups-as-an-example). **Long even curves shake less:** on a helix, a circle and a spiral the vibration fell by 33 to 90 % in our tests; `[TP3]BEND_MOTION` and a HAL pin choose between calm and fast: [Long even curves](#long-even-curves-calm-or-fast). **You choose how often a braking track is calculated:** behind every step (the default), or one for every discrepancy time of your safety system: [`STOP_EVERY`](#what-watches-over-it); `[TP3]DISCREPANCY_TIME` may now be as low as 3 ms. For a contour on a lathe whose spindle changes its speed suddenly there is a way with LinuxCNC's own planner: [Lathes](#lathes) |
 | 6 | On a lathe a straight cut with `G95` follows the measured speed of the spindle in every servo cycle, also when it changes suddenly: the largest error of one turn fell from 5 to 0.4 % when the override is moved in one step, and from 14 to 1 % when the drive of the spindle goes off and on (the graph under "Lathes"; in the worst of all tests from 24 to 2 %) |
 | 5 | On a lathe the feed per revolution follows the spindle while its speed changes, also with fast spindles, and on rapid moves the spindle gets the speed of the next cut at once. When a limit is lowered while a program runs, the axes stop on the path and the program goes on; only where that is not possible from this place it still ends. 18 servo periods from 100 µs to 2 ms driven on the real clock without a missed cycle |
 | 4 | Behind an error the next program starts, LinuxCNC need not be closed. A program that ends in a chain of very short moves reaches its end. The graphs for every setting |
@@ -52,7 +53,7 @@ You have it already? In its folder type `git pull --ff-only`, then `bash scripts
 | `G64.1 P2 Q5` | the same, and 5 between two rapid moves | short ways in the air |
 | `G64` | no tolerance, unless the INI file sets a default: a rounding may take up to half of a line | only where nothing is in the way |
 
-All lengths are in the units of the program, mm or inch. LinuxCNC itself leaves out points that lie within `P` of one straight line, for every planner and before the corners are rounded: such a point can be up to twice `P` away from the path. A small `Q` keeps the points.
+All lengths are in the units of the program, mm or inch. LinuxCNC itself leaves out points that lie within `Q` of one straight line, or within `P` when there is no `Q`, for every planner and before the corners are rounded: with `P` alone such a point can be up to twice `P` away from the path. A small `Q` keeps the points.
 
 The same corner with different words, and what a larger tolerance saves:
 
@@ -119,16 +120,43 @@ With short lines a larger tolerance saves the most time up to about 0.02 mm. In 
 
 ![Roughing, semi-finishing and finishing with one program: time, distance from the path, vibration](tp3/three-setups.png)
 
+**One word in the program chooses the setup:** `M287 P1` for roughing, `M287 P2` for semi-finishing, `M287 P3` for finishing. A setup is a percentage of the acceleration and the jerk of the machine file, never above them. It changes only while the axes stand, which takes 0.1 to 0.2 s. An example machine has it built in, with buttons and a tab that shows which setup is in force:
+
+```
+linuxcnc configs/sim/axis/axis_mm_tp3_setups.ini
+```
+
+![The tab "Setups" in AXIS: finishing is in force, with the estimates of accuracy and vibration for each setup](tp3/setups-in-axis.png)
+
+Then open `nc_files/tp3/rough-then-finish.ngc`. For a machine file of your own copy one folder and three blocks of lines: [how to do it](../configs/sim/axis/tp3_setups/README.md).
+
 ### Every axis up to its own limit
 
 With `[TP3]AXIS_LIMITS = 1` (the default) every axis is used up to its own limit along the real path, not one common limit for all. It needs a machine without kinematics and a processor with the instructions AVX2 and FMA (which ones have them: [The PC](#the-pc)):
 
 ![Extra machining time without limits axis by axis](tp3/axis-limits.png)
 
+### Long even curves: calm or fast
+
+On a helix, a circle or a spiral at high speed the jerk of the axes is at its limit all the time, and behind every step a complete stop still has to fit in. Since update 7 tp3 finds that stop more often, and the motion stays even:
+
+![Vibration on a helix, a circle and a spiral with update 6 and with update 7](tp3/calm-curves.png)
+
+Where the speed changes all the time, as in most milling programs, the vibration comes from the accelerations. There it is as before: over 18 whole programs within 2 % at 25 and 50 Hz. The jerk limit is what changes it.
+
+`[TP3]BEND_MOTION` says what happens on arcs and helices that are longer than the way tp3 looks ahead:
+
+| Word | What it does |
+|---|---|
+| `CALM` (default) | keeps a small reserve of speed, so that the motion stays even |
+| `FAST` | gives this reserve up. In our tests a full circle took up to 2 % less time, and a helix 6 % less where one axis has half the limits of the others. On these curves the machine shook 1.5 to 4.5 times as much |
+
+The HAL pin `tp3planner.calm-motion` changes it while a program runs, for example for roughing.
+
 ## While a program runs
 
 - **Feed, rapid and velocity sliders, `M52`:** they act inside the line that is running, without a stop. When you drag a slider, the newest value counts and the last one is never lost (`[TP3]OVERRIDE_PERIOD`).
-- **Pause, feed hold, 0 % and Stop:** the axes begin to stop within 26 ms (27 ms at a few servo periods), with limited jerk, and stay on the path.
+- **Pause, feed hold, 0 % and Stop:** the axes begin to stop within a few milliseconds, with limited jerk, and stay on the path (within `[TP3]DISCREPANCY_TIME` when you have chosen one braking track for that time). This is the stop of a program, not an emergency stop: that has to be hardware.
 - **A limit is lowered** (HAL pins `ini.*`, for example by a PLC): the axes stop on the path, what is left is calculated again with the new limit, and the program goes on by itself, in our tests mostly after about 0.1 s. A thread or a rigid tap that runs is finished first.
 - **Outputs in step with the motion:** `M62`, `M63` and `M67`.
 - **After an error:** the next program starts, LinuxCNC need not be closed. The few exceptions are in the [known issues](../KNOWN-ISSUES-tp3.md).
@@ -166,7 +194,7 @@ At constant surface speed (`G96`) the spindle changes its speed all the time whi
 
 - **On rapid moves** the spindle already goes to the speed that the next cut needs. Before, its speed followed the diameter at which the tool was at that moment. So the axes wait less in front of the cut, and a move far out no longer slows the spindle down.
 - **What it needs:** the measured speed at `spindle.N.speed-in`, in revolutions per second, and `spindle.N.at-speed`. In front of every cut that begins behind a rapid move, a start of the spindle or a new speed the axes wait for `at-speed`, as in LinuxCNC. Inside a cut nothing can wait; there the feed follows.
-- **A sudden new speed in a contour** (the spindle override moved in one step): nobody can know how fast the spindle will follow before it begins. In our tests the tool then went up to 5 % too far or not far enough in one turn, for about 0.05 s. When the drive of the spindle was switched off and on again in the cut, it was up to 24 %.
+- **A sudden new speed in a contour** (the spindle override moved in one step): nobody can know how fast the spindle will follow before it begins. In our tests the tool then went up to 5 % too far or not far enough in one turn, for about 0.05 s. When the drive of the spindle was switched off and on again in the cut, it was up to 24 %. If your spindle does that, let LinuxCNC's own planner drive such a contour: `R1` on the `G64` line in front of it and `R3` behind it. It takes the speed of the spindle anew in every servo cycle, and in our test the largest error of one turn was 0.6 % in both cases. The price: at sharp corners up to twice the jerk of the machine file, no stops that are checked in advance, and about 0.02 s of standstill at each change.
 - **The measured speed is 0 or no number:** the tool stands.
 - **The signal of an encoder:** at servo periods below 1 ms tp3 takes the mean of the last millisecond. For a slow spindle connect the speed of the HAL component (`encoder.N.velocity`), which is smooth, not the difference of two counts: with that, one turn was up to 17 % off in our test at 100 rev/min and a servo period of 125 µs.
 - **How far down the surface speed can hold** depends on the spindle alone. Facing with 200 m/min and `F0.25`, a spindle that gains 2,000 rev/min per second keeps up down to a diameter of about 26 mm, one with 6,000 rev/min per second down to about 18 mm. Below that the surface speed falls, but the chip stays even.
@@ -183,7 +211,7 @@ At constant surface speed (`G96`) the spindle changes its speed all the time whi
 |---|---|
 | no `R` | the same planner as before; after the start of LinuxCNC that is tp3 |
 | `G64 R0` | LinuxCNC's own planner without a jerk limit |
-| `G64 R0.1` to `R1` | LinuxCNC's own S-curve planner, with this part of its corner speed |
+| `G64 R0.1` to `R1` | LinuxCNC's own S-curve planner. The number is the part of the possible corner speed that it uses: `R1` all of it, a lower one goes round corners more gently |
 | `G64 R3` | tp3 again |
 
 At a change between the two the axes stand for a moment. Probing, locking turning axes and moves in joint space are always driven by LinuxCNC's own planner. It does not know `G64.1` and stops at such corners.
@@ -197,9 +225,9 @@ At a change between the two the axes stand for a moment. Probing, locking turnin
 | `tp3-development.hal` | it is only reported and the program goes on; a stop that is not complete still ends it |
 
 - `tp3log` writes one log for every program into `linuxcnc/tp3-logs` in your home folder. `tp3-report` packs log, machine file and program into one ZIP file. Nothing is sent.
-- The pins `tp3.*` show the state in HAL: ready, running, warnings, refusals, faults and the reserve in milliseconds.
-- With a driver for real hardware loaded, the machine stays off as long as the PC is not ready for it (`[TP3]LOCK`).
-- `[TP3]DISCREPANCY_TIME` tells tp3 how long your safety system waits before it acts by itself. A time that is too short for tp3 is refused at the start.
+- The pins `tp3.*` show the state in HAL: ready, running, warnings, refusals, and faults. `tp3planner.reserve-ms` shows how far the calculation is ahead: the least time of ready motion that was left when the next came.
+- With a driver for real hardware loaded, the machine stays off as long as the PC is not ready for it (`[TP3]LOCK`). This says only that the PC is ready, not that tp3 is released for a machine.
+- `[TP3]DISCREPANCY_TIME` tells tp3 how long your safety system waits before it acts by itself. A time that is too short for tp3 is refused at the start. With `[TP3]STOP_EVERY = DISCREPANCY` tp3 calculates one braking track for every such time and not one behind every step. That is about 20 % less computing on average, but in larger portions: smooth curves at high speed shake more, and on PCs that were too slow for a program the data came late more often in our tests. On a slow PC keep the default.
 
 ## The PC
 
@@ -208,7 +236,7 @@ At a change between the two the axes stand for a moment. Probing, locking turnin
 - Servo periods from 62.5 µs to 2 ms, see the table below.
 - On a slow PC the planner takes less computing time by itself. A dense program then lasts a little longer. With only two processor cores (simulation) 27 programs took 0.4 % longer on average, 8 % in the worst case, and the motion is less smooth.
 - `scripts/tp3-machine-setup` prepares a PC for realtime. It shows its plan first and can take everything back. `scripts/tp3-machine-check` says what is missing.
-- `[TASK]LINES_PER_COMMAND`: up to eight lines of a program go to the motion part at once, so dense programs do not wait for the next line.
+- With tp3 up to eight lines of a program go to the motion part at once, one for every 125 µs of the servo period, so dense programs do not wait for the next line. `[TASK]LINES_PER_COMMAND` sets another number (1 to 8).
 
 **Servo periods that were tested**
 
