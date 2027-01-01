@@ -3445,6 +3445,8 @@ static int q_drain_one(run_t *r)
 int tp3_prod_shared;                    /* see tp3_prod.h */
 int (*tp3_prod_stop_every)(void);       /* see tp3_prod.h */
 static int stop_steps(void) { return tp3_prod_stop_every && tp3_prod_stop_every() ? 1 : tp3g_stop_n; }  /* a braking track is calculated behind every so many steps */
+int (*tp3_prod_calm_motion)(void);      /* see tp3_prod.h */
+static int calm_motion(void) { return !tp3_prod_calm_motion || tp3_prod_calm_motion(); }
 static struct { double all, axis, units, ms; } work;            /* CPU time of this thread, ns; ns and units of tp3g_axis.c; motion, ms */
 static int work_ax[2];                  /* the run of this generator has limits axis by axis */
 static int work_less;                   /* the step: 0 all of the work, 1 and 2 less (tp3g_axis_work) */
@@ -3489,6 +3491,7 @@ static int publish_queued(run_t *r)
 {
     int why = 0;
     if (work_ax[r == &gens[1].r]) tp3g_axis_stops(stop_steps());       /* a changed pin counts from the next block on; without the axis limits from the next run of the generator on */
+    if (work_ax[r == &gens[1].r]) tp3g_axis_calm(calm_motion());       /* a changed pin counts from this batch on (tp3g_axis_calm) */
     r->qm_why = QM_NA;                  /* set by q_may when it is asked */
     r->bt_end = now_clk(CLOCK_MONOTONIC);
     pgap_mark_t pm;                     /* thread CPU time and switch counts at the window start */
@@ -5055,6 +5058,7 @@ next_frame:
         in.composed = in.smooth = 0;
         work_ax[view_of(r)] = 1;
         tp3g_axis_stops(stop_steps());
+        tp3g_axis_calm(calm_motion());
         tp3g_axis_begin(in.ax, &ax_lim, ax_row, r, tp3g_axis_words(tp3g_p17_period_ns));
         if (!moving) work_cpu = 0;
     }

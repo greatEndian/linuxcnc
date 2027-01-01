@@ -54,6 +54,15 @@ static inline int tp3_ini_stop_every(void)
     return strcasecmp(txt, "DISCREPANCY") == 0 ? 0 : -1;
 }
 
+/* [TP3]BEND_MOTION: CALM, or not given = calm motion in long bends: 1; FAST = up to the limit of the axes: 0; another word: -1 */
+static inline int tp3_ini_bend_motion(void)
+{
+    const char *ini = getenv("INI_FILE_NAME");
+    char txt[64];
+    if (!ini || !*ini || iniFindString(ini, "BEND_MOTION", "TP3", txt, sizeof txt) != 0 || strcasecmp(txt, "CALM") == 0) return 1;
+    return strcasecmp(txt, "FAST") == 0 ? 0 : -1;
+}
+
 /* [TRAJ]LINEAR_UNITS as initraj.cc reads it, a name or units for each mm. Here: how many mm the unit of the machine is; 1 = mm, missing or not usable */
 static inline double tp3_ini_unit_mm(void)
 {

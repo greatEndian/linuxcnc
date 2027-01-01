@@ -245,6 +245,8 @@ void tp3g_axis_spent(tp3g_axis *a, double *ms, double *units, double *ns)
 int tp3g_stop_n = NBLK;             /* the stop period of the machine: the rule for prompt braking counts from its last ms on */
 static int stop_steps = 1;
 void tp3g_axis_stops(int steps) { stop_steps = steps < 1 ? 1 : steps > NBLK ? NBLK : steps; }
+static int calm = 1;                /* calm motion in long bends (turn_cap) */
+void tp3g_axis_calm(int on) { calm = on != 0; }
 
 static double now_ns(void)
 {
@@ -303,7 +305,7 @@ static void settings(tp3g_axis *a)
 
     a->dm = fmin(0.8, fmax(0.4, way / 18));
     a->dmp = fmax(a->dm, fmin(2 * a->dm, way / 18));
-    a->D = fmax(25 * a->dm, 2 * way);
+    a->D = fmax(25 * a->dm, 3 * way);                        /* the view: three ways, so that the longest stop in a bend ends inside it */
     a->hz0 = 15 * a->dm;
     a->vmin = fmin(1.5 * third, 10 * J * TICK * TICK);       /* below it the plan is not asked: from rest the full jerk is right anyway */
     a->tau = cbrt(6 * a->dm / J) / NEAR;
@@ -526,6 +528,7 @@ static double hold_at(const tp3g_axis *a, double s)
 
 #define FULL (1 - 1e-7)           /* on a straight way a stop may take all that the direction has: as much as an ordinary job plans with */
 #define LOW(h) (FULL * (h) - 5e-7)        /* the checker's own bound (chk_p2_floor) is another 5e-7 mm/s2 lower */
+#define MG 0.97                   /* solver rows and stops with 0.97 of the machine limits; the plan on a straight way with FULL */
 
 /* the jerk with which a stop takes the acceleration back at s, and the braking it holds from there on */
 static double take_back(tp3g_axis *a, double s, double *hold)
@@ -600,6 +603,32 @@ HOT static void inner_points(tp3g_axis *a, double xa, double xb, node_t *n, int 
     n->np = np;
 }
 
+/* CALM MOTION: on an arc or helix at least as long as the view (a->D) a prompt stop has to find room whatever way the turn stands, so the jerk of the even motion leaves J x 1 ms over tau = N - 1 ms free for its braking:
+ * v^3 rho_q <= (MG - 1 / (N - 1)) J_q, rho_q = the largest |r3_q| over a whole turn. Only the length of the piece is asked: near its end, and on a turn that never stands worst for an axis, this is more room than needed.
+ * That distance to the edge is a working value (about 1 % of the speed), not a limit. HUGE_VAL = no cap: calm motion is off, no such piece, or no room left by MG */
+static double turn_cap(const tp3g_axis *a, const seg_t *g, const tp3g_der *d)
+{
+    double keep, s2 = 0, s3 = 0, v = HUGE_VAL;
+    int q;
+
+    if (!calm || g->p.kind != TP3_PIECE_ARC || !(g->p.geom.L * MM >= a->D))
+        return v;
+    for (q = 0; q < 3; q++) {                                 /* the lengths of r'' and r''' over X Y Z: their ratio is what the turn adds per mm */
+        s2 += d->r2[q] * d->r2[q];
+        s3 += d->r3[q] * d->r3[q];
+    }
+    if (!(s2 > 0))
+        return v;
+    keep = 1.0 / fmax(1, tp3g_stop_n - 1);
+    for (q = 0; q < NAX; q++)
+        if (d->r3[q] != 0 || d->r2[q] != 0) {
+            const double room = (MG - keep) * a->lim.jerk[q];
+            if (room > 0)                                     /* nothing left: no cap */
+                v = fmin(v, cbrt(room / sqrt(d->r3[q] * d->r3[q] + s3 / s2 * (d->r2[q] * d->r2[q]))));
+        }
+    return v;
+}
+
 /* derivatives and speed cap of the node at n->X */
 HOT static void node_sides(tp3g_axis *a, node_t *n)
 {
@@ -628,6 +657,10 @@ HOT static void node_sides(tp3g_axis *a, node_t *n)
             n->CB = fmin(n->CB, (a->lim.vel[i] / n->R.r1[i]) * (a->lim.vel[i] / n->R.r1[i]));
         if (fabs(n->L.r1[i]) > 1e-9)
             n->CB = fmin(n->CB, (a->lim.vel[i] / n->L.r1[i]) * (a->lim.vel[i] / n->L.r1[i]));
+    }
+    {                                                         /* a long turn: not faster than a prompt stop can begin from (turn_cap), on both sides */
+        const double w = fmin(turn_cap(a, r, &n->R), turn_cap(a, l, &n->L));
+        n->CB = fmin(n->CB, w * w);
     }
     n->fed = f == fmin(l->wp, r->wp) && n->CB >= f * f && f <= fmin(l->vs, r->vs);
 }
@@ -1766,7 +1799,6 @@ HOT static int solve(double mutol)
 }
 
 /* ---- the rows of one stage ---- */
-#define MG 0.97                   /* solver rows and stops with 0.97 of the machine limits; the plan on a straight way with FULL */
 #define RELAX (0.6 * (1 - MG))    /* how far the stored stop may relax a row it uses (not one with FULL) */
 #define RX(M) ((M) > MG ? 0.0 : RELAX)
 
@@ -2233,46 +2265,137 @@ HOT static int closings(tp3g_axis *a, const st3 *y, const rule_t *r, double E, d
     return 0;
 }
 
+/* a bend at the speed v: R = n1 / n2 of the derivatives weighted by the axes' jerks (0 = straight), N = what one unit of jerk along the way takes of the tightest axis in any direction of the bend, Jp = MG / N the
+ * jerk along the way that the bend leaves (0 = nothing moves), w = v^3 n3 / n1 the jerk that the change of the bend takes, NA = as N for one unit of acceleration */
+typedef struct { double R, N, Jp, w, NA; } bend_t;
+
+static bend_t bend_at(const tp3g_axis *a, const tp3g_der *d, double v)
+{
+    bend_t b = { 0, 0, 0, 0, 0 };
+    double s1 = 0, s2 = 0, s3 = 0, n1, n2;
+    int q;
+
+    for (q = 0; q < NAX; q++) {                               /* an axis that does not move may have no jerk limit */
+        if (d->r1[q] != 0) { const double u = d->r1[q] / a->lim.jerk[q]; s1 += u * u; }
+        if (d->r2[q] != 0) { const double u = d->r2[q] / a->lim.jerk[q]; s2 += u * u; }
+        if (d->r3[q] != 0) { const double u = d->r3[q] / a->lim.jerk[q]; s3 += u * u; }
+    }
+    n1 = sqrt(s1);
+    n2 = sqrt(s2);
+    if (n1 > 0 && n2 * v > 1e-12) {
+        b.R = n1 / n2;
+        b.w = v * v * v * sqrt(s3) / n1;
+    }
+    for (q = 0; q < NAX; q++) {
+        const double p = d->r1[q], o = b.R * d->r2[q];
+        if (p != 0 || o != 0) {
+            const double m = sqrt(p * p + o * o);
+            b.N = fmax(b.N, m / a->lim.jerk[q]);
+            b.NA = fmax(b.NA, m / a->lim.acc[q]);
+        }
+    }
+    b.Jp = b.N > 0 ? MG / b.N : 0;
+    return b;
+}
+
+/* the braking that a bend can hold: the larger of the share 0.3 of every axis' jerk and what the jerk Jp leaves beside the change of the bend, at most amax and at most what v^2 / R leaves of the acceleration */
+static double bend_hold(const tp3g_axis *a, const tp3g_der *d, const bend_t *b, double v, double amax)
+{
+    double h = amax;
+    int q;
+
+    for (q = 0; q < NAX; q++)
+        if (fabs(d->r2[q]) * v > 1e-9)
+            h = fmin(h, 0.3 * a->lim.jerk[q] / (3 * v * fabs(d->r2[q])));
+    if (b->R > 0 && v > 0)
+        h = fmax(h, b->R / (3 * v) * sqrt(fmax(0.0, b->Jp * b->Jp - b->w * b->w)));
+    h = fmin(h, amax);
+    if (b->R > 0) {                                           /* the last word: v^2 / R takes its part of the acceleration that a bend has, and a stop cannot brake with that */
+        const double all = (MG + RELAX) / b->NA, side = v * v / b->R;
+        h = fmin(h, sqrt(fmax(0.0, all * all - side * side)));
+    }
+    return h;
+}
+
+/* the most braking from which the jerk Jp can still let go before rest: a_go = sqrt(2 x 0.82 x Jp x v) */
+static inline double let_go(double Jp, double v) { return sqrt(2 * 0.82 * Jp * fmax(0.0, v)); }
+
+/* the last stop from y with the jerk Jp that the bend leaves */
+HOT static int stop_bend(tp3g_axis *a, const st3 *y, const rule_t *r, double Jp, double E)
+{
+    const seg_t *g = seg_i(a, seg_at(a, y->s));
+    tp3g_pc cl[8];
+
+    return take(a, y, r, cl, closing(y->v, y->a, Jp, 0.97 * g->Ap, r->tk, hold_at(a, y->s), cl), E, NULL);
+}
+
 /* brake forward in time as hard as jerk, acceleration and curvature allow, then a simple stop: from *y0 on, behind what SH.st holds already. No solver */
 HOT static int brake_on(tp3g_axis *a, const st3 *y0, const rule_t *r, double E)
 {
     st3 y = *y0;
     rule_t ru = *r;
-    double from0 = -1, from35 = -1;
-    int n, since = 1000;
+    int n;
 
     for (n = 0; n < 200; n++) {                               /* each turn adds a piece or ends; the stop has at most SCAP */
         const seg_t *g = seg_i(a, seg_at(a, y.s));
         const double amax = 0.97 * g->Ap;
-        double hold, am = amax, lo = -1e30, hi = 1e30, j = 0, target = 0, place;
+        double hold, am = amax, go = HUGE_VAL, lo = -1e30, hi = 1e30, j = 0, target = 0, place, h0;
         const double jp = take_back(a, y.s, &hold);
-        int pass, k, q, e;
+        int pass, k, q, e, tried = 0;
+        tp3g_der d0;
+        bend_t b0;
 
-        if (since >= (y.v < a->vg ? 3 : 8)) {
-            since = 0;
-            if (y.s >= from0 && stop_simple(a, &y, &ru, E, &from0))
+        /* the bend at the start of the piece, once: for the last stop, for the length of the piece and for the first pass */
+        der_at(seg_i(a, seg_at(a, y.s + 1e-12)), y.s, &d0);
+        b0 = bend_at(a, &d0, y.v);
+        /* the last stop: on the first turn the simple one, then with the jerk of the bend where the axes leave it (on a straight way always) */
+        if (n == 0) {
+            if (stop_simple(a, &y, &ru, E, NULL))
                 return 1;
-            if (y.v < a->vg && y.s >= from35 && stop_gentle(a, &y, &ru, 0.35, E, &from35))
-                return 1;
+        } else if (b0.Jp > 0) {
+            const double p = MG + b0.w * b0.N, o = b0.R > 0 ? 3 * y.v * fabs(y.a) * b0.N / b0.R : 0;
+            if (!(b0.R > 0) || p * p + o * o <= 1) {
+                tried = 1;
+                if (stop_bend(a, &y, &ru, b0.Jp, E))
+                    return 1;
+            }
         }
         if (y.v <= 0.2 || y.s >= E || SH.ns >= SCAP - 6)
             break;
-        k = SH.ns < 16 ? 2 : SH.ns < 32 ? 4 : 8;              /* the pieces hold longer the longer the stop is */
+        h0 = bend_hold(a, &d0, &b0, y.v, amax);
+        k = SH.ns < 16 ? 2 : SH.ns < 32 ? 4 : SH.ns < 48 ? 8 : 16;     /* the pieces hold longer the longer the stop is */
+        if (b0.Jp > 0 && let_go(b0.Jp, y.v + y.a * 8 * TICK) < 0.999 * fmax(1.5 * hold, h0))
+            k = 2;                                            /* short ones where the letting go counts within the next 8 ms */
         for (pass = 0; pass < 2; pass++) {
             const st3 at = pass ? adv(y, j, k * TICK) : y;
-            tp3g_der d;
-            der_at(seg_i(a, seg_at(a, at.s + 1e-12)), at.s, &d);
+            tp3g_der d1;
+            const tp3g_der *d = &d0;
+            bend_t b = b0;
+            double h = h0;
+            if (pass) {                                       /* the end of the piece has a bend of its own */
+                der_at(seg_i(a, seg_at(a, at.s + 1e-12)), at.s, &d1);
+                d = &d1;
+                b = bend_at(a, d, at.v);
+                h = bend_hold(a, d, &b, at.v, amax);
+            }
             for (q = 0; q < NAX; q++) {
-                if (fabs(d.r2[q]) * at.v > 1e-9)
-                    am = fmin(am, 0.3 * a->lim.jerk[q] / (3 * at.v * fabs(d.r2[q])));
-                if (fabs(d.r1[q]) > 1e-6) {
-                    const double wv = 3 * at.v * at.a * d.r2[q] + at.v * at.v * at.v * d.r3[q], lim = (g->straight ? FULL : MG) * a->lim.jerk[q];
-                    const double p = (lim - wv) / d.r1[q], m = (-lim - wv) / d.r1[q];
+                if (fabs(d->r1[q]) > 1e-6) {
+                    const double wv = 3 * at.v * at.a * d->r2[q] + at.v * at.v * at.v * d->r3[q], lim = (g->straight ? FULL : MG) * a->lim.jerk[q];
+                    const double p = (lim - wv) / d->r1[q], m = (-lim - wv) / d->r1[q];
                     lo = fmax(lo, fmin(p, m));
                     hi = fmin(hi, fmax(p, m));
                 }
             }
-            target = -fmax(1.5 * hold, am);
+            am = fmin(am, h);
+            if (b.Jp > 0) {                                   /* not more braking than can be let go again from the speed at the end of the piece */
+                double ve = at.v;
+                int m;
+                if (!pass)                                    /* that speed is not yet known: the one that the wished braking itself leaves */
+                    for (m = 0, ve = y.v; m < 3; m++)
+                        ve = y.v + 0.5 * (y.a - fmin(fmax(1.5 * hold, am), let_go(b.Jp, ve))) * (k * TICK);
+                go = fmin(go, let_go(b.Jp, ve));
+            }
+            target = -fmin(fmax(1.5 * hold, am), go);         /* 1.5 x hold also where bend_hold() allows less: the check of the piece decides */
             if (y.a - target > 2 * jp * TICK) {               /* far above the wished braking: full jerk for whole steps */
                 const double m = (y.a - target) / (jp * TICK);
                 k = m < 16 ? (int)m : 16;
@@ -2287,9 +2410,11 @@ HOT static int brake_on(tp3g_axis *a, const st3 *y0, const rule_t *r, double E)
             k = 1;
             e = one_step(a, &y, &ru, fmax(-jp, fmin(jp, (target - y.a) * (1 / TICK))));
         }
-        if (e != 1)
+        if (e != 1) {
+            if (!tried && b0.Jp > 0 && stop_bend(a, &y, &ru, b0.Jp, E))       /* once more from the state before the refused piece */
+                return 1;
             break;
-        since += k;
+        }
     }
     return 0;
 }
@@ -2780,7 +2905,7 @@ static double top_at(tp3g_axis *a, double s, double keep)
         if (fabs(d.r1[i]) * v > lim)
             v = lim / fabs(d.r1[i]);
     }
-    return v;
+    return fmin(v, (1 - keep) * turn_cap(a, g, &d));       /* the room for a prompt stop on a long turn, as at the nodes */
 }
 
 /* The motion that follows a goal for the time lead and brakes behind it: from the speed top and the acceleration as on with the jerk -J down to the braking A (after y1), then with A. Its speed at the way d ahead, never too low: *t is the

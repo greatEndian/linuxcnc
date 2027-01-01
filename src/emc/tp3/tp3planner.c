@@ -117,9 +117,11 @@ static _Atomic uint64_t plq_at;
 static _Atomic int plq_errno;
 static _Atomic int plq_pin_off;         /* hal_exit has run: no more pin stores (an abandoned writer may still wake up) */
 /* the planner's pins ( tp3planner.fallbacks, tp3planner.publog-stopped), read-only like tp3mod's counters */
-static struct { hal_sint_t fallbacks; hal_sint_t publog_stopped; hal_real_t reserve; hal_bool_t stop_every; } *plpins;
+static struct { hal_sint_t fallbacks; hal_sint_t publog_stopped; hal_real_t reserve; hal_bool_t stop_every; hal_bool_t calm_motion; } *plpins;
 static int stop_every_ini;              /* [TP3]STOP_EVERY, the value the pin starts with */
 static int pin_stop_every(void) { return hal_get_bool(plpins->stop_every); }
+static int calm_motion_ini;             /* [TP3]BEND_MOTION, the value the pin starts with */
+static int pin_calm_motion(void) { return hal_get_bool(plpins->calm_motion); }
 /* F3: NO stdio call and no formatting in the planning, publish or heartbeat path. What that path has to say is a record in the logger's ring
  * (code + numbers), printed by the logger thread; a full ring drops the record and counts it */
 enum { LM_EMPTY = 1, LM_TURNS, LM_UNSUP, LM_ZERO, LM_LIMITS };
@@ -5255,6 +5257,7 @@ int main(int argc, char **argv)
         char txt[64] = "";
         tp3g_stop_n = tp3_ini_stop_steps(x3_period_ns, &least);
         stop_every_ini = tp3_ini_stop_every();
+        calm_motion_ini = tp3_ini_bend_motion();
         if (tp3g_stop_n < 1) {
             if (ini && *ini) (void)iniFindString(ini, "DISCREPANCY_TIME", "TP3", txt, sizeof txt);
             fprintf(stderr, "tp3planner: [TP3]DISCREPANCY_TIME = %s cannot be kept: a time in ms, at least %g with this SERVO_PERIOD\n", txt, least);
@@ -5265,9 +5268,16 @@ int main(int argc, char **argv)
             fprintf(stderr, "tp3planner: [TP3]STOP_EVERY = %s must be DISCREPANCY or PERIOD\n", txt);
             return 1;
         }
+        if (calm_motion_ini < 0) {
+            if (ini && *ini) (void)iniFindString(ini, "BEND_MOTION", "TP3", txt, sizeof txt);
+            fprintf(stderr, "tp3planner: [TP3]BEND_MOTION = %s must be CALM or FAST\n", txt);
+            return 1;
+        }
         tp3_log_note("tp3planner: braking begins at most %d ms after a Stop or a Pause ([TP3]DISCREPANCY_TIME); a braking track is calculated %s ([TP3]STOP_EVERY, pin tp3planner.stop-every-period)\n",
                 tp3g_stop_n + (x3_period_ns > 1000000u && (tp3g_stop_n < TP3_STOP_STEPS || x3_period_ns > 1500000u) ? 3 : 2),
                 stop_every_ini ? "behind every step of 1 ms" : "once for every such period");
+        tp3_log_note("tp3planner: motion in long bends is %s ([TP3]BEND_MOTION, pin tp3planner.calm-motion)\n",
+                calm_motion_ini ? "CALM: with a small reserve of speed, so that it stays even" : "FAST: without that reserve, it can shake at a high feed");
     }
     {   /* v28 Build 3: [TP3]BLEND_SHAPE, the blend between two lines: h5 (degree 5), h7 (degree 7: the curvature and its rate begin and end at 0, so the jerk has no step at the ends of a blend), q5f and q7f (the same two with the length along the blend chosen per corner); absent = q7f */
         const char *ini = getenv("INI_FILE_NAME");
@@ -5368,7 +5378,8 @@ int main(int argc, char **argv)
         if (!plpins || hal_pin_new_si32(comp_id, HAL_OUT, &plpins->fallbacks, 0, "tp3planner.fallbacks")
                 || hal_pin_new_si32(comp_id, HAL_OUT, &plpins->publog_stopped, 0, "tp3planner.publog-stopped")
                 || hal_pin_new_real(comp_id, HAL_OUT, &plpins->reserve, -1.0, "tp3planner.reserve-ms")
-                || hal_pin_new_bool(comp_id, HAL_IN, &plpins->stop_every, stop_every_ini, "tp3planner.stop-every-period")) {
+                || hal_pin_new_bool(comp_id, HAL_IN, &plpins->stop_every, stop_every_ini, "tp3planner.stop-every-period")
+                || hal_pin_new_bool(comp_id, HAL_IN, &plpins->calm_motion, calm_motion_ini, "tp3planner.calm-motion")) {
             fprintf(stderr, "tp3planner: cannot create its pin\n");
             rtapi_shmem_delete(segc_id, comp_id);
             rtapi_shmem_delete(shm_id, comp_id);
@@ -5376,6 +5387,7 @@ int main(int argc, char **argv)
             return 1;
         }
         tp3_prod_stop_every = pin_stop_every;
+        tp3_prod_calm_motion = pin_calm_motion;
     }
     {   /* the fallback logger, always (the fallback must be logged in every run), before mlockall so its stack is locked */
         pthread_attr_t fat;

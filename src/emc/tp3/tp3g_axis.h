@@ -52,6 +52,9 @@ extern int tp3g_stop_n;
 /* THE STOP PERIOD in use, in steps of 1 ms: one braking track is calculated behind every so many steps (1: behind every one; at most 24). With more than one, find answers with the first step of a block, and pc begins with
  * the other steps of it, then comes the stop: a complete stop behind every step, as before. For the steps of the block find says 0 (the stored track goes on) without any calculation */
 void tp3g_axis_stops(int steps);
+/* calm motion in long bends: 1 (the start) = on an arc or helix at least as long as the view the plan leaves room for a prompt stop, 0 = without that room. A change counts for
+ * the top speed at once, for a place of the way when its node is made again: no stop, no new job */
+void tp3g_axis_calm(int on);
 /* the words of the last pair were refused: 1 = it was a block, ask find again from the same state, it will be half as long; 0 = it was one step */
 int tp3g_axis_less(tp3g_axis *a);
 /* the judge on the motion that goes out: the step (m1 = 0: none) from s0, the stop from s1, the state behind the step. 1 = every axis inside its limits and the feed, at rest at the end. It is a little
