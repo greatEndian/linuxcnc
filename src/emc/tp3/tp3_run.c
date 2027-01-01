@@ -247,6 +247,12 @@ static int enough(const tp3_run *r, unsigned j, double s, double *h, double v)
     return 1;
 }
 
+/* the widest half width that the reach and the points behind allow at the point at the end of line j, at s */
+static double widest_back(const tp3_run *r, unsigned j, double s)
+{
+    return j >= r->lo + TP3_RUN_SIDE ? fmin(r->reach, (s - line(r, j - TP3_RUN_SIDE)->s) / 1.5) : r->reach;
+}
+
 /* the half width at the point at the end of line j. 0: more lines are needed for it */
 static int width_at(tp3_run *r, unsigned j)
 {
@@ -266,6 +272,26 @@ static int width_at(tp3_run *r, unsigned j)
     h = fmin(0.5 * (l->L + m->L), r->reach);
     if (s + 1.5 * h > known(r)) {
         return 0;
+    }
+    /* The search below ends at the widest width that the points and the tolerance allow, whether the average is easy or not, and it looks at some ten widths for that, twice: once in vain, one line
+     * too early. On a dense path that width is the same from point to point. So where the point before has it, or nearly: while the line that limits it ahead is not there and all that is known is inside
+     * the tolerance, this point waits for that line; with it the widest width is taken at once where it is inside the tolerance. Everywhere else the search decides as before */
+    if (j > r->lo && line(r, j - 1)->a > 0.0) {
+        double x = widest_back(r, j, s);
+        if (RUN_UP * line(r, j - 1)->a >= x) {
+            if (j + TP3_RUN_SIDE + 1 < r->n) {
+                x = fmin(x, (line(r, j + TP3_RUN_SIDE + 1)->s - s) / 1.5 * (1.0 - 1e-12));
+                if (x >= h && at(r, s + 1.5 * x) - j <= TP3_RUN_SIDE && j - at(r, s - 1.5 * x) <= TP3_RUN_SIDE && within(r, s, x)) {
+                    l->a = x;
+                    return 1;
+                }
+            } else if (open_end(r)) {
+                const double k = fmin(x, (known(r) - s) / 1.5);
+                if (k >= h && within(r, s, k)) {
+                    return 0;
+                }
+            }
+        }
     }
     if (!within(r, s, h)) {
         i = 0;
