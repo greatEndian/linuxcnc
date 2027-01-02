@@ -283,23 +283,26 @@ static int width_at(tp3_run *r, unsigned j)
             if (there) {
                 x = fmin(x, (line(r, j + TP3_RUN_SIDE + 1)->s - s) / 1.5 * (1.0 - 1e-12));
             }
-            if (x >= h && (there ? at(r, s + 1.5 * x) - j <= TP3_RUN_SIDE && j - at(r, s - 1.5 * x) <= TP3_RUN_SIDE : open_end(r)) && within(r, s, h)) {
-                double w = h, g, asked = 0.0;
-                for (; RUN_UP * w <= x; w = RUN_UP * w) {
+            if (x >= h && (there ? at(r, s + 1.5 * x) - j <= TP3_RUN_SIDE && j - at(r, s - 1.5 * x) <= TP3_RUN_SIDE : open_end(r)) && (l->inside > 0.0 || within(r, s, h))) {
+                double w = fmax(h, l->inside), g = l->step, asked = g > 0.0 ? w : 0.0;
+                for (; g == 0.0 && RUN_UP * w <= x; w = RUN_UP * w) {
                     if (s + 1.5 * (RUN_UP * w) > known(r)) {
+                        l->inside = w;
                         return 0;
                     }
                     if (!within(r, s, RUN_UP * w)) {
                         break;
                     }
                 }
-                for (g = sqrt(RUN_UP); g > RUN_FINE; g = sqrt(g)) {
+                for (g = g > 0.0 ? g : sqrt(RUN_UP); g > RUN_FINE; g = sqrt(g)) {
                     if (g * w <= x) {
                         if (w != asked && calm(r, s, w, v)) {
                             break;
                         }
                         asked = w;
                         if (s + 1.5 * (g * w) > known(r)) {
+                            l->inside = w;
+                            l->step = g;
                             return 0;
                         }
                         if (within(r, s, g * w)) {

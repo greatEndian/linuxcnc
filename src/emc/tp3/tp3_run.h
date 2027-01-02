@@ -49,6 +49,9 @@ typedef struct {
     tpn_vec k;                  /* bend of the flat arc that stands for it, 0 = the line itself */
     tpn_vec r;                  /* what is left of the corner at its end */
     double a;                   /* half width of the average at the point at its end; below 0: not known yet */
+    /* a point that waits for lines goes on where it stopped: widest
+       width found inside (0 = none), finer step (0 = full steps) */
+    double inside, step;
 } tp3_rline;
 
 typedef struct {                /* a place of the curve: point, direction and bend, half width of the average there */
