@@ -239,6 +239,7 @@ reserve      at least 23 ms of calculated motion were left when the next came
 | `this PC is slow for this program` | tp3 calculates with less work now. The motion is a little less smooth | nothing, or as in the next line |
 | the axes stop for a moment again and again, the terminal says `motion data came late` | the PC does not keep up | close other programs, or switch to light mode: `[TP3]AXIS_LIMITS = 0` in the machine file, or `halcmd setp tp3planner.axis-limits FALSE` while LinuxCNC runs. It needs less computing; the program can take longer |
 | the axes stop at every corner with a turning axis | no tolerance for it | `G64 P0.02 E0.1` |
+| the tool nearly stands for seconds at a line that moves only A, B or C | LinuxCNC counts F in degrees per minute on such a line: `F80` is 80 degrees per minute | inverse time feed (`G93`) in the CAM system, or a larger F on this line |
 | `planner fault` and a number | planner or checker could not go on | run the program again. Does a message say that planner or checker has ended? Close LinuxCNC and start it again. It comes back at the same place? Please tell us |
 | after a jog no program starts: `Ignoring task mode change while jogging` | LinuxCNC's jog has not ended | press Esc |
 
