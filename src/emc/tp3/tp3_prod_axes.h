@@ -40,6 +40,8 @@ static int ax_piece_get(uint64_t epoch, uint64_t seq, double *s0, tp3_piece *q)
 static struct { _Atomic uint64_t cfg; int on; double lim[TP3_LIMW]; } ax_cfg;
 static tpn_axlim ax_lim;                /* the limits of the job, read as the checker reads them (producer thread only, as the next one) */
 static struct { uint64_t sid, epoch, cfg; int mark; long parts, driven; } ax_job;       /* what was decided for the job; its starts from rest, and those of them that drive axis by axis */
+/* tp3planner.axis-limits at the job decided last (-1 = none yet). A change counts from the next start out of standstill that is not prepared yet */
+static int ax_pin_prev = -1;
 
 void tp3_prod_axes(uint64_t cfg_id, int on, const double *lim)
 {
@@ -230,14 +232,27 @@ static int ax_decide(const tp3g_ho_job *j, uint64_t scale_bits, uint64_t vlim_bi
     double lim[TP3_LIMW], s0, rows = 0.0, least = 0.0, scale, vlim;
     uint64_t last = UINT64_MAX;
     unsigned axes = 0u;
-    int on = ax_cfg.on, why = YES, lo, i;
+    int on = ax_cfg.on, why = YES, lo, i, pin;
 
     memcpy(lim, ax_cfg.lim, sizeof lim);
     atomic_thread_fence(memory_order_acquire);
-    if (!cfg || atomic_load_explicit(&ax_cfg.cfg, memory_order_relaxed) != cfg || !on || cfg != j->cfg_id || j != &hjob.j)
+    if (!cfg || atomic_load_explicit(&ax_cfg.cfg, memory_order_relaxed) != cfg || cfg != j->cfg_id || j != &hjob.j)
         return 0;
     if (ax_job.sid == j->sid && ax_job.epoch == j->epoch && ax_job.cfg == cfg)
         return ax_job.mark;                                 /* a restart inside the job */
+    pin = tp3_prod_axis_limits ? (tp3_prod_axis_limits() != 0) : (on != 0);
+    if (ax_pin_prev >= 0 && pin != ax_pin_prev)
+        fprintf(TP3G_ERR, "tp3_prod: job %llu: limits axis by axis: pin %s (a change counts from the next start out of standstill that is not prepared yet)\n", (unsigned long long)j->sid,
+                pin ? "on" : "off (one common limit along the path)");
+    ax_pin_prev = pin;
+    if (!pin || !on) {
+        ax_job.sid = j->sid;
+        ax_job.epoch = j->epoch;
+        ax_job.cfg = cfg;
+        ax_job.mark = 0;
+        ax_job.parts = ax_job.driven = 0;
+        return 0;
+    }
     if (!tp3g_axis_able())
         why = CPU;
     lo = atomic_load_explicit(&hjob.tail, memory_order_relaxed);

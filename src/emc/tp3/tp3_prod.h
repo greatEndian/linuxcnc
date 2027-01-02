@@ -119,6 +119,7 @@ void tp3_prod_select_role(enum tp3_product_role role, int exact_ns);
 extern int tp3_prod_shared;            /* 1: planner and checker have one processor for both of them (tp3_nrt_affinity.h), set before tp3_prod_init */
 extern int (*tp3_prod_stop_every)(void); /* 1: a braking track behind every step of 1 ms; 0, or NULL: one for every stop period of the machine (tp3g_stop_n). The calculating thread asks at every batch */
 extern int (*tp3_prod_calm_motion)(void); /* 1, or NULL: calm motion in long bends (tp3g_axis_calm); 0: no room kept for a prompt stop there. The calculating thread asks at every batch */
+extern int (*tp3_prod_axis_limits)(void); /* 1, or NULL: limits axis by axis where allowed; 0: one common limit along the path. Read once for each job: a change counts from the next start out of standstill that is not prepared yet */
 extern int tp3_prod_prio;              /* realtime priority of the calculating thread, set before tp3_prod_init; 0 = a start script gives it */
 extern long long tp3_prod_override_ns; /* a changed override (feed, rapid, adaptive feed, velocity slider) is taken over at most this often, always the newest value; 0 = every one at once. Set before tp3_prod_init */
 int tp3_prod_init(int comp_id, void *shm, void *segc, const char *out, int nofeed);

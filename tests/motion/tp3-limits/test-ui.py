@@ -185,6 +185,16 @@ def part_a():
     edges = sum(a[3] != b[3] for a, b in zip(r, r[1:]))
     check(edges > 4, "the output does not switch")
     judge("without a change", r, edges, {})
+    prev = hal.get_value("tp3planner.axis-limits")
+    hal.set_p("tp3planner.axis-limits", "0" if prev else "1")
+    try:
+        to_start()
+        start()
+        wait(idle, "the program with tp3planner.axis-limits switched")
+        judge("with tp3planner.axis-limits switched", rows(), edges, {})
+        check(hal.get_value("tp3mod.faults") == 0, "axis-limits pin switch caused a fault")
+    finally:
+        hal.set_p("tp3planner.axis-limits", "1" if prev else "0")
 
 
 def part_b():

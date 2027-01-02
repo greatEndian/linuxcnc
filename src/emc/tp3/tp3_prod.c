@@ -3446,6 +3446,7 @@ int tp3_prod_shared;                    /* see tp3_prod.h */
 int (*tp3_prod_stop_every)(void);       /* see tp3_prod.h */
 static int stop_steps(void) { return tp3_prod_stop_every && tp3_prod_stop_every() ? 1 : tp3g_stop_n; }  /* a braking track is calculated behind every so many steps */
 int (*tp3_prod_calm_motion)(void);      /* see tp3_prod.h */
+int (*tp3_prod_axis_limits)(void);      /* see tp3_prod.h */
 static int calm_motion(void) { return !tp3_prod_calm_motion || tp3_prod_calm_motion(); }
 static struct { double all, axis, units, ms; } work;            /* CPU time of this thread, ns; ns and units of tp3g_axis.c; motion, ms */
 static int work_ax[2];                  /* the run of this generator has limits axis by axis */
@@ -6990,6 +6991,7 @@ int tp3_prod_init(int comp_id, void *shm, void *segcp, const char *out, int nofe
     comp = comp_id;
     nofeed_mode = nofeed;
     live_mode = 1;
+    ax_pin_prev = tp3_prod_axis_limits ? (tp3_prod_axis_limits() != 0) : -1;
     segi = shm;
     segc = segcp;
     outp[0] = 0;

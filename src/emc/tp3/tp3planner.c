@@ -120,11 +120,16 @@ static _Atomic uint64_t plq_at;
 static _Atomic int plq_errno;
 static _Atomic int plq_pin_off;         /* hal_exit has run: no more pin stores (an abandoned writer may still wake up) */
 /* the planner's pins ( tp3planner.fallbacks, tp3planner.publog-stopped), read-only like tp3mod's counters */
-static struct { hal_sint_t fallbacks; hal_sint_t publog_stopped; hal_real_t reserve; hal_bool_t stop_every; hal_bool_t calm_motion; } *plpins;
+static struct { hal_sint_t fallbacks; hal_sint_t publog_stopped; hal_real_t reserve; hal_bool_t stop_every; hal_bool_t calm_motion; hal_bool_t axis_limits; } *plpins;
 static int stop_every_ini;              /* [TP3]STOP_EVERY, the value the pin starts with */
 static int pin_stop_every(void) { return hal_get_bool(plpins->stop_every); }
 static int calm_motion_ini;             /* [TP3]BEND_MOTION, the value the pin starts with */
 static int pin_calm_motion(void) { return hal_get_bool(plpins->calm_motion); }
+static int ax_on = 1;                   /* [TP3]AXIS_LIMITS: 0 = no job runs with limits axis by axis, 1 = those that gain by it, 2 = every one that can (for tests) */
+/* the pin tp3planner.axis-limits: a change counts from the next start out of standstill that is not prepared yet */
+static int pin_axis_limits(void) { return hal_get_bool(plpins->axis_limits); }
+static int sec_ax_on, sec_ax_pin;       /* pin value latched at section start so an already-planned stop closes the section on change */
+static int cur_ax_pin(void) { return plpins ? (pin_axis_limits() != 0) : (ax_on != 0); }
 /* F3: NO stdio call and no formatting in the planning, publish or heartbeat path. What that path has to say is a record in the logger's ring
  * (code + numbers), printed by the logger thread; a full ring drops the record and counts it */
 enum { LM_EMPTY = 1, LM_TURNS, LM_UNSUP, LM_ZERO, LM_LIMITS };
@@ -575,6 +580,7 @@ static void reset_epoch(uint64_t e, double s_base)
     nrecent = 0;
     recent_head = 0;
     sec_ord = 0; pub_way = 0.0; pub_s1 = s_base;
+    sec_ax_on = 0;
     sec_off[0] = 0.0;
     pend.active = 0;
     rnx.on = rnx.last = 0;
@@ -807,6 +813,7 @@ static void emit(uint64_t iseq, int kind, const tpn_geom *g, const tpn_blend *b,
         double len, const tpn_lim *lim, const tpn_lim *lim2, double feed, int seg_end, int stop_end, int sync)
 {
     tp3_chunk *c = &outbox[nout++];
+    if (!sec_ax_on) { sec_ax_pin = cur_ax_pin(); sec_ax_on = 1; }
     outbox_pt[nout - 1] = emit_pt;
     outbox_arc[nout - 1] = (unsigned char)p45_cur_arc;      /* what the blend's successor is, for the admission judge */
     memset(c, 0, sizeof(*c));
@@ -839,6 +846,7 @@ static void emit(uint64_t iseq, int kind, const tpn_geom *g, const tpn_blend *b,
     }
     c->checksum = tp3_chunk_checksum(c);
     s = tp3_next_s0(c->piece.stop_end, c->s1); v_end = stop_end ? 0.0 : lim->V;      /* v28: a new section starts at +0.0 */
+    if (c->piece.stop_end == 1) sec_ax_on = 0;
 }
 
 /* outbox chunk i would trip CG_GEOM or CG_GAP behind its predecessor (position, tangent, curvature or iseq of the checker's join judge) and the predecessor is
@@ -1353,6 +1361,7 @@ static int stop_in_job(const tp3_intake *held, const tp3_intake *r, int atspeed,
                                      * behind the place: the limits of an arc can still change after the mark is out (another split of them, an arc of the same circle that joins it) */
     stop_jout = lim2->V > 0.0 ? fmin(lim->J, lim2->J) : lim->J;
     return stops_inside() && !kins_on && !turns && !atspeed && !held->sync && !r->sync && held->x4_er == r->x4_er &&
+           (!sec_ax_on || cur_ax_pin() == sec_ax_pin) &&
            (held->kind == TP3_IN_LINE || held->kind == TP3_IN_ARC) && r->kind == TP3_IN_LINE &&
            (held->canon_type == EMC_MOTION_TYPE_TRAVERSE) == (r->canon_type == EMC_MOTION_TYPE_TRAVERSE) ? 2 : 1;
 }
@@ -2211,7 +2220,6 @@ static int gw_room(tp3_ring *out, int nreg)
     return 0;
 }
 
-static int ax_on = 1;                   /* [TP3]AXIS_LIMITS: 0 = no job runs with limits axis by axis, 1 = those that gain by it, 2 = every one that can (for tests) */
 static int ax_told;                     /* the lines about it are written once: 1 = kinematics, 2 = PLANNER_TYPE 0 */
 static unsigned char ax_rev[TP3_INTAKE_SLOTS];      /* by iseq: the move has a feed per revolution */
 
@@ -2235,15 +2243,15 @@ static int can_follow(const double *lim, int ptype)
 
 static void gw_chunk(const tp3_chunk *c, tp3_ring *out, const tp3g_cert_limits *limits, int ptype)
 {
-    if (ax_on) {                        /* first of all: the producer sees the rows of this chunk only behind this */
+    {                                   /* first of all: the producer sees the rows of this chunk only behind this */
         static tp3_piece q;
         q = c->piece;
         if (ax_rev[q.iseq % TP3_INTAKE_SLOTS])
             q.sync = TC_SYNC_VELOCITY;  /* in the copy for the producer only: such a job keeps the limits of its rows */
         tp3_prod_piece(c->epoch, c->seq, c->s0, &q);
         const int off = kins_on ? 1 : can_follow(limits->lim, ptype) ? 0 : 2;
-        tp3_prod_axes(limits->cfg_id, off ? 0 : ax_on, limits->lim);
-        if (off & ~ax_told) {
+        tp3_prod_axes(limits->cfg_id, off ? 0 : (ax_on == 2 ? 2 : 1), limits->lim);
+        if ((off & ~ax_told) && cur_ax_pin()) {
             ax_told |= off;
             loop_line(off == 1 ? "tp3planner: [TP3]AXIS_LIMITS is not used where the limits of the joints are kept along the path: one common limit along it. A machine without kinematics gets faster when its axes have the same limits as their joints\n" :
                     "tp3planner: PLANNER_TYPE 0: the jerk limits of the machine file do not count, and there is one common limit along the path. With 1 they count, and each axis can go up to its own limits\n");
@@ -5588,7 +5596,8 @@ int main(int argc, char **argv)
                 || hal_pin_new_si32(comp_id, HAL_OUT, &plpins->publog_stopped, 0, "tp3planner.publog-stopped")
                 || hal_pin_new_real(comp_id, HAL_OUT, &plpins->reserve, -1.0, "tp3planner.reserve-ms")
                 || hal_pin_new_bool(comp_id, HAL_IN, &plpins->stop_every, stop_every_ini, "tp3planner.stop-every-period")
-                || hal_pin_new_bool(comp_id, HAL_IN, &plpins->calm_motion, calm_motion_ini, "tp3planner.calm-motion")) {
+                || hal_pin_new_bool(comp_id, HAL_IN, &plpins->calm_motion, calm_motion_ini, "tp3planner.calm-motion")
+                || hal_pin_new_bool(comp_id, HAL_IN, &plpins->axis_limits, ax_on && tp3g_axis_able(), "tp3planner.axis-limits")) {   /* starts with what the planner has taken */
             fprintf(stderr, "tp3planner: cannot create its pin\n");
             rtapi_shmem_delete(segc_id, comp_id);
             rtapi_shmem_delete(shm_id, comp_id);
@@ -5597,6 +5606,7 @@ int main(int argc, char **argv)
         }
         tp3_prod_stop_every = pin_stop_every;
         tp3_prod_calm_motion = pin_calm_motion;
+        tp3_prod_axis_limits = pin_axis_limits;
     }
     {   /* the fallback logger, always (the fallback must be logged in every run), before mlockall so its stack is locked */
         pthread_attr_t fat;
