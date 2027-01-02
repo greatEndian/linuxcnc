@@ -15,16 +15,15 @@ What tp3 can do is on the [front page](.github/README.md). Every word and every 
 Paste these two lines into a terminal:
 
 ```
-echo "$(uname -m), processors: $(grep -c ^processor /proc/cpuinfo), with AVX2: $(grep -c -w avx2 /proc/cpuinfo)"
+echo "$(uname -m), processors: $(grep -c ^processor /proc/cpuinfo)"
 head -1 /etc/os-release
 ```
 
-The answer looks like this: `x86_64, processors: 6, with AVX2: 6` and `PRETTY_NAME="Debian GNU/Linux 13 (trixie)"`.
+The answer looks like this: `x86_64, processors: 6` and `PRETTY_NAME="Debian GNU/Linux 13 (trixie)"`.
 
 | What you read | What it means |
 |---|---|
-| `processors` 4 or more, `with AVX2` not 0 | everything works |
-| `processors` 4 or more, `with AVX2: 0` | it works. One function is missing: every axis up to its own limit. Programs full of curves take longer then, in our tests up to 79 %; straight ones do not |
+| `processors` 4 or more | everything works |
 | `processors` 2 or 3 | good enough to try it. The motion is less smooth, and a very dense program can take longer |
 | Debian 12 or 13 | this is what we test. Other systems may work |
 | not `x86_64`, for example a Raspberry Pi | tp3 does not run there. LinuxCNC itself is built without it |
@@ -130,9 +129,9 @@ We made the usual mistakes on purpose, to see what happens:
 | What is missing or wrong | What you see |
 |---|---|
 | `HALFILE = tp3.hal` | no program starts: `move refused: nothing heard from the program tp3planner yet (lib/hallib/tp3.hal starts it)` |
-| `TPMOD = tp3mod` | LinuxCNC closes again. The terminal says `tp3chk: the tp3mod segments have another layout` |
-| `PLANNER_TYPE = 1` | **no message.** Everything runs, but without any jerk limit: hard starts and stops |
-| all lines with `JERK` | **no message.** The same |
+| `TPMOD = tp3mod` | LinuxCNC closes again. The terminal says `tp3: the realtime part tp3mod is not loaded. Is the line TPMOD = tp3mod in [TRAJ] of the machine file?` |
+| `PLANNER_TYPE = 1` | everything runs, but without any jerk limit: hard starts and stops. A message in the window says `the jerk limits of this machine file do not count, because PLANNER_TYPE is not 1` |
+| all lines with `JERK` | the same. The message says `this machine file has no jerk limit: the axes start and stop hard` |
 | `SERVO_PERIOD = 1234567` | LinuxCNC closes again: `cannot be used: whole microseconds from 100000 to 2000000 ns, 62500 or 333333` |
 | `BASE_PERIOD = 30000` with `SERVO_PERIOD = 1000000` | no program starts, the message names values that fit. Write 50000 |
 | a value that does not exist, for example `STOP_EVERY = ALWAYS` | LinuxCNC closes again: `must be DISCREPANCY or PERIOD` |
@@ -235,7 +234,7 @@ reserve      at least 23 ms of calculated motion were left when the next came
 | a window asks `LinuxCNC is still running. Restart it?` | only one can run at a time | close the other one first. It is not there any more? Answer Yes |
 | the message `tp3 is a test release, tried on simulated axes only` | it comes at every start | nothing |
 | two lines `ERROR: command ... timeout` at the start, then everything works | LinuxCNC waits only 1 s for the realtime part | `COMM_TIMEOUT = 5.0` in `[EMCMOT]` |
-| hard starts and stops, no message | `PLANNER_TYPE = 1` or the jerk lines are missing | see [step 4](#4-your-own-machine-simulated) |
+| hard starts and stops | `PLANNER_TYPE = 1` or the jerk lines are missing | see [step 4](#4-your-own-machine-simulated) |
 | the program is much slower than the feed says | corners and curves set the speed, or the lines are very short | tolerance first, then jerk: [step 5](#5-find-your-values). Lines below about 0.01 mm: a larger distance between the points in the CAM system |
 | `this PC is slow for this program` | tp3 calculates with less work now. The motion is a little less smooth | nothing, or as in the next line |
 | the axes stop for a moment again and again, the terminal says `motion data came late` | the PC does not keep up | close other programs. `[TP3]AXIS_LIMITS = 0` in the machine file needs much less computing |
@@ -291,4 +290,4 @@ It also helps to hear that something works: your PC, your kind of machine, the p
 | realtime | the part of LinuxCNC that has to be ready in every servo period, whatever else the PC does |
 | machine file, INI file | the file that describes the machine: axes, limits, screen |
 | HAL | the wiring inside LinuxCNC: pins, and signals between them |
-| AVX2 | instructions of newer processors. tp3 needs them, and FMA that comes with them, for one function: every axis up to its own limit |
+| AVX2 | instructions of newer processors, like FMA. tp3 uses both where they are there. Without them the same calculation takes a little longer |

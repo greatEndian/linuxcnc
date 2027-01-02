@@ -9,12 +9,13 @@ It stands on the work of others. LinuxCNC comes from its many authors. Parts of 
 
 **New here?** [tp3 step by step](../GUIDE-tp3.md) leads you from an empty PC to your own program. It shows at every step what you should see.
 
-[Step by step](../GUIDE-tp3.md) | [Build and start](#try-it) | [What is new](#what-is-new) | [Which setting does what](#which-setting-does-what) | [Lathes](#lathes) | [Servo periods](#the-pc) | [All words in detail](../MANIFEST-tp3.md) | [Known issues](../KNOWN-ISSUES-tp3.md)
+[Step by step](../GUIDE-tp3.md) | [Build and start](#try-it) | [What is new](#what-is-new) | [Which setting does what](#which-setting-does-what) | [Lathes](#lathes) | [Servo periods](#the-pc) | [How much PC it needs](../REPORT-tp3-small-PCs.md) | [All words in detail](../MANIFEST-tp3.md) | [Known issues](../KNOWN-ISSUES-tp3.md)
 
 ## What is new
 
 | Update | What it brought |
 |---|---|
+| 8 | **Very fine CAM paths run faster, and evenly:** in our test a circle of 30 mm radius in lines of 0.005 mm took 5.2 s instead of 19.2 s (i5-6500T, servo period 1 ms, simulated axes), and the speed no longer goes up and down. A surface in short rows took 22 to 43 % less time (60 rows of 5 and 10 mm in lines of 0.05 mm, `G64 P0.01 Q0`, two machines, in the simulator). **Lathes:** one lost reading of the spindle's encoder no longer stops a contour, and an encoder with few counts no longer makes the tool too fast. Both come from [zmrdko](https://github.com/zmrdko), who tests this version. Thank you! **Every 64 bit processor:** limits axis by axis now also work without AVX2 and FMA. **Clear messages** for three mistakes in a machine file that were silent before |
 | 7 | **Roughing or finishing by one word in the program:** `M287 P1` for roughing, `P2` for semi-finishing, `P3` for finishing, each a percentage of the acceleration and the jerk of the machine file. An example machine has it, with buttons and a tab that shows which one is in force: [Three setups](#three-setups-as-an-example). **Long even curves shake less:** on a helix, a circle and a spiral the vibration fell by 33 to 90 % in our tests; `[TP3]BEND_MOTION` and a HAL pin choose between calm and fast: [Long even curves](#long-even-curves-calm-or-fast). **You choose how often a braking track is calculated:** behind every step (the default), or one for every discrepancy time of your safety system: [`STOP_EVERY`](#what-watches-over-it); `[TP3]DISCREPANCY_TIME` may now be as low as 3 ms. For a contour on a lathe whose spindle changes its speed suddenly there is a way with LinuxCNC's own planner: [Lathes](#lathes) |
 | 6 | On a lathe a straight cut with `G95` follows the measured speed of the spindle in every servo cycle, also when it changes suddenly: the largest error of one turn fell from 5 to 0.4 % when the override is moved in one step, and from 14 to 1 % when the drive of the spindle goes off and on (the graph under "Lathes"; in the worst of all tests from 24 to 2 %) |
 | 5 | On a lathe the feed per revolution follows the spindle while its speed changes, also with fast spindles, and on rapid moves the spindle gets the speed of the next cut at once. When a limit is lowered while a program runs, the axes stop on the path and the program goes on; only where that is not possible from this place it still ends. 18 servo periods from 100 µs to 2 ms driven on the real clock without a missed cycle |
@@ -134,7 +135,7 @@ Then open `nc_files/tp3/rough-then-finish.ngc`. For a machine file of your own c
 
 ### Every axis up to its own limit
 
-With `[TP3]AXIS_LIMITS = 1` (the default) every axis is used up to its own limit along the real path, not one common limit for all. It needs a machine without kinematics and a processor with the instructions AVX2 and FMA (which ones have them: [The PC](#the-pc)):
+With `[TP3]AXIS_LIMITS = 1` (the default, except on PCs with two processors and without AVX2) every axis is used up to its own limit along the real path, not one common limit for all. It needs a machine without kinematics:
 
 ![Extra machining time without limits axis by axis](tp3/axis-limits.png)
 
@@ -171,6 +172,25 @@ Behind every step a complete stop is stored:
 
 ![Behind every step a complete stop is stored](tp3/stored-stop.png)
 
+### Why a complete stop lies ready behind every step
+
+Somebody presses Stop, or the planner is late for once. LinuxCNC's own planner then brakes by itself inside realtime, with one common limit along the path. Could tp3 do that too and save the stored stops? We compared both in a calculation before building anything.
+
+![Somebody presses Stop: with the stop that lies ready, and without](tp3/light-two-stops.png)
+
+On this straight both are the same. In and behind curves the axes are already driven at their own limits, and a simple brake finds no clean way any more. At the worst place of this harmless program the tool would run **backwards for 0.8 s** in the calculation, with up to 3.7 times the allowed jerk. The stop that lies ready brings it to rest in 59 ms, inside all limits.
+
+![Moments in which a Stop without a stored stop goes over the limit of an axis](tp3/light-over-the-limit.png)
+
+| | The stop lies ready (tp3 as it is) | Realtime brakes by itself |
+|---|---|---|
+| Moments in which a Stop goes over the limit of an axis | 0 of 348,783 | 0.3 to 43 % on the example machine, 9 to 86 % on a faster one |
+| Planner and checker, ms of one core for each ms of motion, example machine | 0.11 to 0.38 | 17 to 41 % less |
+
+**How it was tested:** five programs of this repository on two simulated machines (30.48 mm/s and 508 mm/s², 500 mm/s and 2000 mm/s², both 10,000 mm/s³). The motion was recorded in LinuxCNC, and every one of its 348,783 milliseconds was taken as one Stop and calculated both ways, the second with the part of tp3 that drives threads. Nobody has driven such a Stop.
+
+**Less computing without that risk:** `[TP3]AXIS_LIMITS = 0`, one common limit for the whole path. It saves more in three of the five programs, about as much in a fourth, and keeps the stored stop. Programs take 0 to 38 % longer on the example machine. All figures: [How much PC does tp3 need?](../REPORT-tp3-small-PCs.md)
+
 ## Threads, taps and arcs
 
 | Word | What it does |
@@ -197,8 +217,8 @@ At constant surface speed (`G96`) the spindle changes its speed all the time whi
 - **On rapid moves** the spindle already goes to the speed that the next cut needs. Before, its speed followed the diameter at which the tool was at that moment. So the axes wait less in front of the cut, and a move far out no longer slows the spindle down.
 - **What it needs:** the measured speed at `spindle.N.speed-in`, in revolutions per second, and `spindle.N.at-speed`. In front of every cut that begins behind a rapid move, a start of the spindle or a new speed the axes wait for `at-speed`, as in LinuxCNC. Inside a cut nothing can wait; there the feed follows.
 - **A sudden new speed in a contour** (the spindle override moved in one step): nobody can know how fast the spindle will follow before it begins. In our tests the tool then went up to 5 % too far or not far enough in one turn, for about 0.05 s. When the drive of the spindle was switched off and on again in the cut, it was up to 24 %. If your spindle does that, let LinuxCNC's own planner drive such a contour: `R1` on the `G64` line in front of it and `R3` behind it. It takes the speed of the spindle anew in every servo cycle, and in our test the largest error of one turn was 0.6 % in both cases. The price: at sharp corners up to twice the jerk of the machine file, no stops that are checked in advance, and about 0.02 s of standstill at each change.
-- **The measured speed is 0 or no number:** the tool stands.
-- **The signal of an encoder:** at servo periods below 1 ms tp3 takes the mean of the last millisecond. For a slow spindle connect the speed of the HAL component (`encoder.N.velocity`), which is smooth, not the difference of two counts: with that, one turn was up to 17 % off in our test at 100 rev/min and a servo period of 125 µs.
+- **The measured speed is 0 or no number:** for at most 1 ms that counts as a gap in the signal, and the cut goes on. After that the tool stands.
+- **The signal of an encoder:** at servo periods below 1 ms tp3 takes the mean of the last millisecond. When zeros come again and again, as from an encoder with few counts at a low speed, the tool goes slower than programmed, not faster. For a slow spindle connect the speed of the HAL component (`encoder.N.velocity`), which is smooth, not the difference of two counts: with that, one turn was up to 17 % off in our test at 100 rev/min and a servo period of 125 µs.
 - **How far down the surface speed can hold** depends on the spindle alone. Facing with 200 m/min and `F0.25`, a spindle that gains 2,000 rev/min per second keeps up down to a diameter of about 26 mm, one with 6,000 rev/min per second down to about 18 mm. Below that the surface speed falls, but the chip stays even.
 
 ## Four and five axes
@@ -233,12 +253,30 @@ At a change between the two the axes stand for a moment. Probing, locking turnin
 
 ## The PC
 
-- Debian 12 or 13 on a 64 bit PC with four processor cores or more. `scripts/tp3-install` installs the packages that the build needs and builds LinuxCNC in one folder.
-- **Processor:** tp3 runs on every 64 bit PC. One function, every axis up to its own limit, also needs the instructions **AVX2 and FMA**. Most desktop processors since 2015 have them, and small PCs with an N95 or N100. Small PCs with a J1900, J4125 or N5105 and most low-cost desktop processors from before the end of 2020 do not: there one common limit along the path counts, and everything else works the same. `grep -c -w avx2 /proc/cpuinfo` prints 0 when they are missing.
+- Debian 12 or 13 on a 64 bit PC (x86_64). Two processor cores are enough to try it with simulated axes; with real drives tp3 asks for four or more. `scripts/tp3-install` installs the packages that the build needs and builds LinuxCNC in one folder.
+- **Processor:** every 64 bit PC with x86_64, with the same functions on all of them. Where the processor does not have the instructions AVX2 and FMA, tp3 takes another version of the same calculation by itself. It drives the same motion and needs up to 1.3 times the computing. What four PCs from 2008 to 2018 could carry: [How much PC does tp3 need?](../REPORT-tp3-small-PCs.md)
 - Servo periods from 62.5 µs to 2 ms, see the table below.
 - On a slow PC the planner takes less computing time by itself. A dense program then lasts a little longer. With only two processor cores (simulation) 27 programs took 0.4 % longer on average, 8 % in the worst case, and the motion is less smooth.
 - `scripts/tp3-machine-setup` prepares a PC for realtime. It shows its plan first and can take everything back. `scripts/tp3-machine-check` says what is missing.
 - With tp3 up to eight lines of a program go to the motion part at once, one for every 125 µs of the servo period, so dense programs do not wait for the next line. `[TASK]LINES_PER_COMMAND` sets another number (1 to 8).
+
+### How slow may the PC be?
+
+![Computing for one millisecond of motion on four PCs](tp3/computing-by-pc.png)
+
+![Program time and late data when planner and checker are 1 to 6 times slower](tp3/slower-pc.png)
+
+| Planner and checker slower by | 1 | 2 | 3 | 4 | 5 | 6 |
+|---|---|---|---|---|---|---|
+| Late data, every axis up to its own limit, six cases | 0 | 0 | 1 | 1 | 5 | 1142 |
+| Late data, one common limit (`AXIS_LIMITS = 0`), three cases | not run | not run | not run | 0 | 0 | 0 |
+| The five cases without the dense circle take longer by at most | | 1 % | 3 % | 3 % | 6 % | 8 %, and one hardly moves |
+
+*Late data:* the next step was not ready when the axes needed it; they stand for a moment and go on. The single ones at 3 and 4 lie near the end of the circle in lines of 0.005 mm. That circle itself needs 6 s at 1, 25 s at 4 and 33 s at 5.
+
+**What it means:** with planner and checker four times slower than on an i5-7500 ordinary programs still ran as they should in these simulations; only very dense ones get slow. When the terminal says `motion data came late`, set `[TP3]AXIS_LIMITS = 0`, one common limit along the path: in the three cases that we ran with it at 4 to 6 nothing came late. The program takes longer then, and the stored stops stay.
+
+**How it was tested:** LinuxCNC on the real clock, simulated axes, servo period 1 ms, no window. Four PCs: Core2 Duo E8500 (2008, two cores, no AVX2), i5-6500T, i5-7500 and i5-8500. For the second graph a brake in all calculating threads of planner and checker spent their time again on the i5-7500, without AVX2; the rest of the PC stayed as fast as it is. Four programs of this repository, one of them also on the faster machine, and a circle of 30 mm radius in lines of 0.005 mm, one run each; two programs were cut after 40 s, for them the way in that time counts. Every table and how to repeat it: [How much PC does tp3 need?](../REPORT-tp3-small-PCs.md)
 
 **Servo periods that were tested**
 
@@ -248,7 +286,7 @@ At a change between the two the axes stand for a moment. Probing, locking turnin
 | 100, 125, 150, 200, 250, 300, 333.333, 400, 500, 600, 750 and 800 µs | clean | to the end |
 | 1, 1.05, 1.25, 1.5, 1.75 and 2 ms | clean | to the end |
 
-*Clean:* two programs (`adaptive-milling`, `slot-around-a-cylinder`), 109 s of motion at every period, no fault, no step refused, no servo cycle missed. Driven with update 5 on one PC with a realtime kernel and simulated axes.
+*Clean:* two programs (`adaptive-milling`, `slot-around-a-cylinder`), 109 s of motion at every period, no fault, no step refused, no servo cycle missed. Driven with update 5 on one PC with a realtime kernel and simulated axes. Update 8 was driven again at 62.5, 100, 125, 250, 333.333 and 500 µs, 1 and 2 ms, with a circle in lines of 0.005 mm: no motion data came late, and from 100 µs up no servo cycle was missed (i5-6500T).
 *To the end:* five programs in a simulator that works out the motion without LinuxCNC and without a real clock: `adaptive-milling`, `fine-spiral`, `slot-around-a-cylinder` and `arcs-and-lines` from [`nc_files/tp3`](../nc_files/tp3/README.md), and the first 20 s of `3D_Chips`. No step was refused.
 A program takes nearly the same time at every period. Only very short lines (`fine-spiral.ngc`, 0.1 mm) take 2 % less time below 0.5 ms, and 4 to 9 % more from 1.75 ms up.
 
