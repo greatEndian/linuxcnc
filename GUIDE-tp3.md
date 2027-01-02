@@ -235,9 +235,9 @@ reserve      at least 23 ms of calculated motion were left when the next came
 | the message `tp3 is a test release, tried on simulated axes only` | it comes at every start | nothing |
 | two lines `ERROR: command ... timeout` at the start, then everything works | LinuxCNC waits only 1 s for the realtime part | `COMM_TIMEOUT = 5.0` in `[EMCMOT]` |
 | hard starts and stops | `PLANNER_TYPE = 1` or the jerk lines are missing | see [step 4](#4-your-own-machine-simulated) |
-| the program is much slower than the feed says | corners and curves set the speed, or the lines are very short | tolerance first, then jerk: [step 5](#5-find-your-values). Lines below about 0.01 mm: a larger distance between the points in the CAM system |
+| the program is much slower than the feed says | corners and curves set the speed, or the lines are very short | tolerance first, then jerk: [step 5](#5-find-your-values). Lines below about 0.01 mm: a small `Q`, for example `G64 P0.01 Q0.001`, or a larger distance between the points in the CAM system |
 | `this PC is slow for this program` | tp3 calculates with less work now. The motion is a little less smooth | nothing, or as in the next line |
-| the axes stop for a moment again and again, the terminal says `motion data came late` | the PC does not keep up | close other programs. `[TP3]AXIS_LIMITS = 0` in the machine file needs much less computing |
+| the axes stop for a moment again and again, the terminal says `motion data came late` | the PC does not keep up | close other programs, or switch to light mode: `[TP3]AXIS_LIMITS = 0` in the machine file, or `halcmd setp tp3planner.axis-limits FALSE` while LinuxCNC runs. It needs less computing; the program can take longer |
 | the axes stop at every corner with a turning axis | no tolerance for it | `G64 P0.02 E0.1` |
 | `planner fault` and a number | planner or checker could not go on | run the program again. Does a message say that planner or checker has ended? Close LinuxCNC and start it again. It comes back at the same place? Please tell us |
 | after a jog no program starts: `Ignoring task mode change while jogging` | LinuxCNC's jog has not ended | press Esc |

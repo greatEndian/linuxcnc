@@ -9,13 +9,14 @@ It stands on the work of others. LinuxCNC comes from its many authors. Parts of 
 
 **New here?** [tp3 step by step](../GUIDE-tp3.md) leads you from an empty PC to your own program. It shows at every step what you should see.
 
-[Step by step](../GUIDE-tp3.md) | [Build and start](#try-it) | [What is new](#what-is-new) | [Which setting does what](#which-setting-does-what) | [Lathes](#lathes) | [Servo periods](#the-pc) | [How much PC it needs](../REPORT-tp3-small-PCs.md) | [All words in detail](../MANIFEST-tp3.md) | [Known issues](../KNOWN-ISSUES-tp3.md)
+[Step by step](../GUIDE-tp3.md) | [Build and start](#try-it) | [What is new](#what-is-new) | [Which setting does what](#which-setting-does-what) | [Lathes](#lathes) | [Servo periods](#the-pc) | [How much PC it needs](../REPORT-tp3-small-PCs.md) | [Light mode](#light-mode-less-work-for-the-pc) | [All words in detail](../MANIFEST-tp3.md) | [Known issues](../KNOWN-ISSUES-tp3.md)
 
 ## What is new
 
 | Update | What it brought |
 |---|---|
-| 8 | **Very fine CAM paths run faster, and evenly:** in our test a circle of 30 mm radius in lines of 0.005 mm took 5.2 s instead of 19.2 s (i5-6500T, servo period 1 ms, simulated axes), and the speed no longer goes up and down. A surface in short rows took 22 to 43 % less time (60 rows of 5 and 10 mm in lines of 0.05 mm, `G64 P0.01 Q0`, two machines, in the simulator). **Lathes:** one lost reading of the spindle's encoder no longer stops a contour, and an encoder with few counts no longer makes the tool too fast. Both come from [zmrdko](https://github.com/zmrdko), who tests this version. Thank you! **Every 64 bit processor:** limits axis by axis now also work without AVX2 and FMA. **Clear messages** for three mistakes in a machine file that were silent before |
+| 9 | **Light mode by one switch:** up to 63 % less computing for a slow or busy PC, by one line in the machine file or by a HAL pin while LinuxCNC runs. A checked stop stays ready behind every step; a program can take up to 38 % longer (five programs, i5-8500): [Light mode](#light-mode-less-work-for-the-pc). **`M62`, `M63` and `M67` switch at the programmed point:** until now they waited for the end of a rounding. In our test that was up to 6 mm too late (`G64 P0.01` to `P0.5`), and 2.4 mm where a line runs into an arc in a cutting program (`P0.1`, 3000 mm/min); now they are at most 0.06 mm beside it (202 places, i5-7500, servo period 1 ms, simulated axes). That matters for a laser, a torch or glue. **A Stop ends cleanly:** its last step is given out, so the motors keep their jerk limit there too, in all 96 Stops of our test. **In both modes:** a program that begins with a very dense piece stands there for a shorter time, 37 instead of 83 ms on average in our test program (five runs each, i5-8500) |
+| 8 | **Very fine CAM paths run faster, and evenly:** in our test a circle of 30 mm radius in lines of 0.005 mm, with `G64 P0.01 Q0` so that LinuxCNC keeps every point, took 5.2 s instead of 19.2 s (i5-6500T, servo period 1 ms, simulated axes), and the speed no longer goes up and down. With a small `Q` or without the word it took 1.9 s before already. A surface in short rows took 22 to 43 % less time (60 rows of 5 and 10 mm in lines of 0.05 mm, `G64 P0.01 Q0`, two machines, in the simulator). **Lathes:** one lost reading of the spindle's encoder no longer stops a contour, and an encoder with few counts no longer makes the tool too fast. Both come from [zmrdko](https://github.com/zmrdko), who tests this version. Thank you! **Every 64 bit processor:** limits axis by axis now also work without AVX2 and FMA. **Clear messages** for three mistakes in a machine file that were silent before |
 | 7 | **Roughing or finishing by one word in the program:** `M287 P1` for roughing, `P2` for semi-finishing, `P3` for finishing, each a percentage of the acceleration and the jerk of the machine file. An example machine has it, with buttons and a tab that shows which one is in force: [Three setups](#three-setups-as-an-example). **Long even curves shake less:** on a helix, a circle and a spiral the vibration fell by 33 to 90 % in our tests; `[TP3]BEND_MOTION` and a HAL pin choose between calm and fast: [Long even curves](#long-even-curves-calm-or-fast). **You choose how often a braking track is calculated:** behind every step (the default), or one for every discrepancy time of your safety system: [`STOP_EVERY`](#what-watches-over-it); `[TP3]DISCREPANCY_TIME` may now be as low as 3 ms. For a contour on a lathe whose spindle changes its speed suddenly there is a way with LinuxCNC's own planner: [Lathes](#lathes) |
 | 6 | On a lathe a straight cut with `G95` follows the measured speed of the spindle in every servo cycle, also when it changes suddenly: the largest error of one turn fell from 5 to 0.4 % when the override is moved in one step, and from 14 to 1 % when the drive of the spindle goes off and on (the graph under "Lathes"; in the worst of all tests from 24 to 2 %) |
 | 5 | On a lathe the feed per revolution follows the spindle while its speed changes, also with fast spindles, and on rapid moves the spindle gets the speed of the next cut at once. When a limit is lowered while a program runs, the axes stop on the path and the program goes on; only where that is not possible from this place it still ends. 18 servo periods from 100 µs to 2 ms driven on the real clock without a missed cycle |
@@ -161,7 +162,7 @@ The HAL pin `tp3planner.calm-motion` changes it while a program runs, for exampl
 - **Feed, rapid and velocity sliders, `M52`:** they act inside the line that is running, without a stop. When you drag a slider, the newest value counts and the last one is never lost (`[TP3]OVERRIDE_PERIOD`).
 - **Pause, feed hold, 0 % and Stop:** the axes begin to stop within a few milliseconds, with limited jerk, and stay on the path (within `[TP3]DISCREPANCY_TIME` when you have chosen one braking track for that time). This is the stop of a program, not an emergency stop: that has to be hardware.
 - **A limit is lowered** (HAL pins `ini.*`, for example by a PLC): the axes stop on the path, what is left is calculated again with the new limit, and the program goes on by itself, in our tests mostly after about 0.1 s. A thread or a rigid tap that runs is finished first.
-- **Outputs in step with the motion:** `M62`, `M63` and `M67`.
+- **Outputs in step with the motion:** `M62`, `M63` and `M67` switch at the programmed point: at a rounded corner, or where a line runs smoothly into an arc, in the middle of the rounding, and inside a curve of many short lines between the two lines. In our test they were at most 0.06 mm beside the place nearest to the point (202 places, i5-7500, servo period 1 ms, simulated axes).
 - **After an error:** the next program starts, LinuxCNC need not be closed. The few exceptions are in the [known issues](../KNOWN-ISSUES-tp3.md).
 
 How much a higher feed brings depends on the path:
@@ -274,9 +275,39 @@ At a change between the two the axes stand for a moment. Probing, locking turnin
 
 *Late data:* the next step was not ready when the axes needed it; they stand for a moment and go on. The single ones at 3 and 4 lie near the end of the circle in lines of 0.005 mm. That circle itself needs 6 s at 1, 25 s at 4 and 33 s at 5.
 
-**What it means:** with planner and checker four times slower than on an i5-7500 ordinary programs still ran as they should in these simulations; only very dense ones get slow. When the terminal says `motion data came late`, set `[TP3]AXIS_LIMITS = 0`, one common limit along the path: in the three cases that we ran with it at 4 to 6 nothing came late. The program takes longer then, and the stored stops stay.
+**What it means:** with planner and checker four times slower than on an i5-7500 ordinary programs still ran as they should in these simulations; only very dense ones get slow. When the terminal says `motion data came late`, switch to [light mode](#light-mode-less-work-for-the-pc), one common limit along the path: in the three cases that we ran with it at 4 to 6 nothing came late. The program can take longer then, and the stored stops stay.
 
 **How it was tested:** LinuxCNC on the real clock, simulated axes, servo period 1 ms, no window. Four PCs: Core2 Duo E8500 (2008, two cores, no AVX2), i5-6500T, i5-7500 and i5-8500. For the second graph a brake in all calculating threads of planner and checker spent their time again on the i5-7500, without AVX2; the rest of the PC stayed as fast as it is. Four programs of this repository, one of them also on the faster machine, and a circle of 30 mm radius in lines of 0.005 mm, one run each; two programs were cut after 40 s, for them the way in that time counts. Every table and how to repeat it: [How much PC does tp3 need?](../REPORT-tp3-small-PCs.md)
+
+### Light mode: less work for the PC
+
+On a PC that only just keeps up, or that has other work to do, tp3 can calculate less. The program may then take longer. Nothing else changes: there is one line in the machine file, and one HAL pin while LinuxCNC runs.
+
+| | Fast | Light |
+|---|---|---|
+| Machine file, section `[TP3]` | `AXIS_LIMITS = 1` | `AXIS_LIMITS = 0` |
+| HAL pin `tp3planner.axis-limits` | `TRUE` | `FALSE` |
+| Speed in curves and corners | where it saves time, every axis up to its own limit | one common limit along the path, which no axis exceeds in any direction |
+| A complete, checked stop behind every step | yes | **yes** |
+| Tolerance of the path, limits of the machine, the second check | the same | the same |
+
+Without the line in the machine file tp3 takes the fast mode; on a PC with two processors and without AVX2 it takes the light one.
+
+![Computing and program time in fast and in light mode, five programs: adaptive-milling 0.38 and 0.14 ms, 38 % longer; rosette 0.26 and 0.13, 10 % longer; 3D_Chips 0.19 and 0.11, 7 % longer; arcs-and-lines 0.14 and 0.10, 3 % longer; fine-spiral 0.11 and 0.11, the same](tp3/light-mode.png)
+
+**What was measured:** five programs of this repository on an i5-8500, servo period 1 ms, simulated axes, LinuxCNC on the real clock, three runs each, the middle one counts. *Computing* is the processor time of the planner and the checker together for each millisecond of motion. `rosette` and `fine-spiral` ran whole; the others were cut after 40 s of motion, and the time for the same way is compared. Light mode took up to 63 % less computing, and the programs took up to 38 % longer. In `fine-spiral` both are the same.
+
+**While LinuxCNC runs** the pin can be changed at any time, also in the middle of a program. It starts with the value of the machine file:
+
+```
+halcmd setp tp3planner.axis-limits FALSE
+```
+
+A change counts from the next start out of standstill; when that start is already prepared, from the one after it. So nothing changes in the middle of a move. Where the pin is connected to a signal, change the signal instead. After a restart of LinuxCNC the machine file counts again.
+
+In the test the pin was changed 20 times in each of two running programs: no extra stop, no late motion data, no fault. On a machine with switchable kinematics the mode counts where the axes are simply the joints (identity); while the kinematics calculates there is always one common limit, and the pin changes nothing.
+
+**Why the stored stop stays in light mode too:** leaving it out would save about as much, but then a Stop behind a curve can go over the limits of the axes. The measurement with pictures is in the [report](../REPORT-tp3-small-PCs.md).
 
 **Servo periods that were tested**
 

@@ -147,7 +147,7 @@ A report is public: everybody can read your INI file and your NC program. Look i
 New files with their SHA-256, then the files of LinuxCNC that were changed.
 
 ```
-8037d9f987e63f07ed8e3052b8906f50c70918d65559c6f17b44387c52effc48  .github/README.md
+832517a0ec2683b6938d7790dad160056446a74922c9a08ffd31a97dc26fe9eb  .github/README.md
 20220d5f1ee41405914ee3f0a090b5bcb5abc53256417e1def121ebab1b739b3  .github/tp3/acceleration.png
 f1b4342cbed42493676967c90921950f32e966608c7eabe2956075e21043bfc7  .github/tp3/axis-limits.png
 9aa4230ab1ad243a56d3eeb6c1ce370a9bc32ceb1d29b2b2292a605fee66d9af  .github/tp3/calm-curves.png
@@ -163,6 +163,7 @@ e78b64deaf6b46bf784fe37a145ace4f41afabcd7ed8f74ab20afcacc68f8c68  .github/tp3/je
 6b73d2b261318699d8f3ff389e7e8bd3c66608549d4e597365903d573c61c8dd  .github/tp3/lathe-ramps.png
 e133caee19e307ff1ac4ac4796a87db6942d9e160e388b2c1d1ef0d69006f1cf  .github/tp3/lathe-sudden.png
 9aa60753db37d10015b99306b7a8305ac2d51348704471ab671156bbd2e5cfbd  .github/tp3/light-computing.png
+5ece66661ea0daad5cb8df748433eb4440afaa29880a17f0f60c4a4c7e5398b6  .github/tp3/light-mode.png
 efb4786d96fd014a66237b678ef0d34135765f85b9cc57718e91eb1e62bbee66  .github/tp3/light-over-the-limit.png
 dbd6c16bc3515eebe44709e1bfd7ed8fa0785888e952cce60fd16463b52436f1  .github/tp3/light-two-stops.png
 b509b6b337fc06bd778cb09e85f08d9866b098be5483f11df788df23ae598a35  .github/tp3/setups-in-axis.png
@@ -173,8 +174,8 @@ b509b6b337fc06bd778cb09e85f08d9866b098be5483f11df788df23ae598a35  .github/tp3/se
 35851c69117b82aa763c0bd9625a1d4248108c4a896e268a7c292ee7929920a9  .github/tp3/tolerance.png
 87a05dee7dd28db5fc1fa9d28965be12139b98f3531fe4a69f11749f84d8017d  .github/tp3/what-is-normal.png
 d75bb180aca916737fbcb21c6fb9880e7511895addb8c42606004b0f774612a3  .github/tp3/which-jerk.png
-870c4243df1baccddff350806e6972f0f16d4142abf981b06595fda7fcf1c71b  GUIDE-tp3.md
-f1c29f14bfc7801274835b6bc8398abe1dd181e70cc093df7b2397645b45073f  KNOWN-ISSUES-tp3.md
+03ef345b287c01a61a21cc1ffec4c576688f4629cea697e78c5ca33bfa9a5bb8  GUIDE-tp3.md
+dd4c4321ce6d83fc5f6afc9ac144243a75a308295f1f05f89bcc54d41a5245a4  KNOWN-ISSUES-tp3.md
 c29bad38682bdda5fc7be90972555dd3d09d34773f6046424ad88e8713da0a35  REPORT-tp3-small-PCs.md
 9a446faaa1d99f67298cb593ab07954c4e83be05f062f7139e1752f546f9e6d4  configs/sim/axis/axis_mm_tp3.ini
 34933fb7f8e273a1b08915230dcba194df526de74c223e649696e84b97abdf47  configs/sim/axis/axis_mm_tp3_servo.ini
@@ -219,8 +220,8 @@ e6a4ec125b0ba744dbf63adaabd262ecac098b589c32d2f94f3a9704144761a5  src/emc/tp3/st
 8c93c0408b04f74acc1aeebdb0e94f7b5f03abd232b467678611a06c049e818b  src/emc/tp3/tp3_blend.h
 6aabbfe96444ce0082a33fd8b303c54e87c4c0a57b88aca44222ee93d48024a1  src/emc/tp3/tp3_cold.h
 5ce2db99cd8c31d73a3de36c07b2cecebf3fe2034263ff4d14b72e7e21131c88  src/emc/tp3/tp3_cpu_list.h
-1469368bcb1e27f8a5cd2ce1587281b5825eafa8f194758b1ba350216ec2ead0  src/emc/tp3/tp3_exec.c
-159e9c0f5578ba6c3d22dfd24fe018b3ba99ab51db114773132a6aae2706a2ac  src/emc/tp3/tp3_exec.h
+2137fa577b07c3a0e9d65a3995db1e6c2743f9e4a9cac6b191ffebe699c78387  src/emc/tp3/tp3_exec.c
+1a89cb5c8883330a5c037e6cfec803eb00398d1ff08102b7400dbd4f693a266a  src/emc/tp3/tp3_exec.h
 b5659e8212e4062481604e88c4d520787e7fc0a233b45c9d8c6f4a0a0d93f1ea  src/emc/tp3/tp3_frame.h
 178792018d220588e4e4299c750f3a83b875da603641ecd48408269a810b5312  src/emc/tp3/tp3_governor.c
 3234c577cb99109f97279f5e54442f507e7ea86db8ac1a1f715b676f3a0ef47e  src/emc/tp3/tp3_governor.h
@@ -239,9 +240,9 @@ ae9a7750c67c5dea8f8f2eff6af775d7b484474dbc3754863b3d819196d9d2e9  src/emc/tp3/tp
 d02360f54bef173144c90a9c073920eb3eef01f9ab818853e70508bbeb7e1384  src/emc/tp3/tp3_period.h
 a83173d1c7336f550d8c232f09b124c57221b36ff2cb923f5f2967077d886a73  src/emc/tp3/tp3_piece.h
 5bab5eec9e4e418e641c6e20be753b7ca3f16e845ec5bcd9b48702f1e55b84d8  src/emc/tp3/tp3_port.h
-78ffc503856b6cea3aa6366ead37ef7e5c1d3829ae5bbcb38487fd08b6dd366c  src/emc/tp3/tp3_prod.c
-a835c0ec47a2d745f92f5cec5b5a5809ad22130d68a2d4da09458a870b71e717  src/emc/tp3/tp3_prod.h
-3c0cc9449fb573e6cd3ae2aa9486daa6697594c4dbcfc340e3b8991e7a256874  src/emc/tp3/tp3_prod_axes.h
+53e17ca138db9713ffa0bdaebaeb20ee60f64cdd69ce4d10901b2551fedffb4b  src/emc/tp3/tp3_prod.c
+c2a693c6ab762182ddb98910d627b636985b5073a71e68a8c9402d56b470b9c0  src/emc/tp3/tp3_prod.h
+8df52cdcdee65401ebbb89e295f7333fb2bdefdc02c3d955b8595d0ce0f4e80e  src/emc/tp3/tp3_prod_axes.h
 9759384b9112606fb28a244509ea8415f7b5b867706b94e505abb2c00ba9d0f7  src/emc/tp3/tp3_ring.c
 2949a58cf9f41846044ba77317d91ca0f0ee693c929b6e27a9e8cd6043e95c27  src/emc/tp3/tp3_ring.h
 b3f3c73d67312f6a51c6027c8e545ad968729167bd0b1d6e7d0ccddbe9816c34  src/emc/tp3/tp3_rprime.h
@@ -321,8 +322,8 @@ bdc2edb0720dde48792b52b8435073be821201210c584358939b73964066ac5d  src/emc/tp3/tp
 c35f63668ee9b5d4475fa46d3a23787fc068c21f66a708aaaff90fcf4eecc06f  src/emc/tp3/tp3g_win.c
 b5b8a1eae1f7d1f58c7e693f7befd971ecd4d943c84e8d62e1f2470450b8b190  src/emc/tp3/tp3g_win.h
 73e291de9936157bc5f6fbe7e55b19e9ba4352940a9d7110cc336cc99391dda2  src/emc/tp3/tp3log.py
-db054189e3b8b2f3831f8a37dad9987e3ded6f86c02f42592dbfaf3438046dd7  src/emc/tp3/tp3mod.c
-55b80dcc1107c9035cdfd017284f99cb85c60968fd3072d431c18cace9a08149  src/emc/tp3/tp3planner.c
+27c07378d87d071b08384f1e6131af4794cde0cfe42828379670a036b95ae56a  src/emc/tp3/tp3mod.c
+54b04a0733c0bedea6389ffb1196c604c029de7e9350bc31049c1269a5e57cf5  src/emc/tp3/tp3planner.c
 680bcb1a4bd618d4954d2c10f4f074a6eec667a35ac9f9e2eb36f540086e7e8e  src/emc/tp3/tpn_geom.c
 9b5f957e1c24ab6d40fd7578695f22f0658af956f766a49032ece3f9a97c0aa4  src/emc/tp3/tpn_geom.h
 4345e9f0a06d04183639c2a08f15b6e097f4a729537cab7f95e6c3b267e0b73f  src/emc/tp3/x1_feed.h
@@ -385,7 +386,7 @@ b6e9f535574b2823f7e501aa4b7e016ad6dddb581b123527a1a41c47e35b66ac  tests/motion/t
 bd58298c4eb2ed7474b5f43a6bdffb91514490e7927f70c7eebf6b05117bec58  tests/motion/tp3-limits/shape.ngc
 3ace9d6e72f5c2674bf760b9bb34ca2a7ebf2f6dbd4d58bb19dcff7d29044451  tests/motion/tp3-limits/skip
 cb5894e5ae4f2c42e15b085a9c5c5c8bae7aafbe694db3d6829dc8ef50075617  tests/motion/tp3-limits/spindle.ngc
-643b6ea7ec124dba2ccb95d5c43099536896237d0e2c4f92378e23c73ba8b5ae  tests/motion/tp3-limits/test-ui.py
+9acf8b05b3d2622d78ab16895ec02f30738d362f5405387629070dfc70b0adfe  tests/motion/tp3-limits/test-ui.py
 00525819cd43f5519dca7cff2393cd4a6b1a3d51fc9cf8d95bd7ace03c895806  tests/motion/tp3-limits/test.ini
 a93a23317b484ce3240baddcecba391974b876bb5c3ee50f53faf2d3ad45cde1  tests/motion/tp3-limits/test.sh
 0f54f4ffadd7444920dc369e9f566baf36b28ab50ce2a952a289c2b2a87a6ae8  tests/motion/tp3-planners/after-index.ngc
