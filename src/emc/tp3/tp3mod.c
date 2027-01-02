@@ -1354,7 +1354,7 @@ static void update_status(TP_STRUCT * const tp, tpn_vec const *d1, int have_piec
     int at_rest = ex.x.v == 0.0 && ex.x.a == 0.0 && !ex.land_active;
     tp->depth = (int)depth;
     tp->activeDepth = depth > 0 ? 1 : 0;
-    tp->done = depth == 0 && at_rest && ex.st != TP3_FAULT && !x3s.held_land_rs;   /* R-1: a FAULT never ends a program as done */
+    tp->done = depth == 0 && at_rest && ex.st != TP3_FAULT && !x3s.held_land_rs && !ex.last_ok;   /* R-1: a FAULT never ends a program as done; not in the cycle that gives out the last position of a stop: in-position comes one cycle later */
     mot_status->tcqlen = (int)depth;
     /* a speed, also in a reverse run (as stock); R-1: none while the output is held (the tool stands) */
     mot_status->current_vel = pose_held ? 0.0 : fabs(ex.x.v) * share;
@@ -2991,8 +2991,10 @@ int tpRunCycle(TP_STRUCT * tp, long period)
     }
     if (due > ex.out_hold) due = ex.out_hold;
     if (ex.epoch != epoch_before) {
-        /* an abort came to rest: the queue is gone. The pass runs here, before the queue is forgotten: the pieces are gone too (tp3_exec_new_epoch), so no pose is judged in this tick
-         * and there is no later point for it */
+        /* an abort came to rest: the queue is gone. The outputs pass runs here, before the queue is forgotten: the pieces are gone too (tp3_exec_new_epoch), so no pose of the path is worked out here;
+         * only the last position of the stop (ex.last, below) is checked and given out, and there is no later point for the outputs pass */
+        /* the stop came to rest in this cycle: its last position goes to the axes before the queue is forgotten, and before the refusal test reads tp->currentPos */
+        if (ex.last_ok && !pose_held && tap.state == TP3_TAP_IDLE && tp3_exec_pose_ok(&ex.last)) tpnPoseFromVec(&tp->currentPos, &ex.last);
         if (!pose_held && sync_prog && sync_tick_ok()) {
             outputs_commit(due);
         }

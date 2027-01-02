@@ -124,6 +124,8 @@ typedef struct {
      * one past the last record the motion has entered (at a join or mark: on it or behind it; corner: from the middle of its rounding on; behind a standstill: a step past it), 0 = none.
      * It is taken from where the step ended, whatever the speed is there, and before a discard of the epoch */
     uint64_t out_due, out_hold, out_reach;
+    /* a position to be given out, if the module allows it: the last one of a stop that came to rest in this very cycle, worked out while its piece is still there (the epoch is discarded in the same cycle); 1 in last_ok = there is one */
+    int last_ok; tpn_vec last;
 } tp3_exec;
 enum { TP3_TK_COPY = 0, TP3_TK_FORM, TP3_TK_LINK, TP3_TK_PARTS0, TP3_TK_PARTS1, TP3_TK_CERT, TP3_TK_READY };      /* the portions, in the order of the checks */
 enum { TP3_EX_INV_EPOCH = 1, TP3_EX_INV_FAULT = 2, TP3_EX_INV_ABORT = 3 };   /* v14: the inval_fn sites */

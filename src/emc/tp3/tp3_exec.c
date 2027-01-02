@@ -974,6 +974,7 @@ static double thread_speed(tp3_exec *ex, const tp3_inputs *in)
 
 void tp3_exec_tick(tp3_exec *ex, tp3_ring *ring, const tp3_inputs *in, tp3_trace *out)
 {
+    ex->last_ok = 0;
     if (in->abort) { ex_inval(ex, TP3_EX_INV_ABORT); ex->abort_latched = 1; }
     {   /* H22: a worker that stops bumping the heartbeat is dead, not slow; armed after the first beat */
         uint64_t hb = ex->hb_src ? atomic_load_explicit(ex->hb_src, memory_order_relaxed) : tp3_ring_heartbeat_read(ring);   /* S0: the counter only */
@@ -1146,6 +1147,11 @@ void tp3_exec_tick(tp3_exec *ex, tp3_ring *ring, const tp3_inputs *in, tp3_trace
     ex->x_ok = ex->x;
     int at_rest = ex->stream_drive ? ex->stream_rest : (ex->x.v <= 1e-12 && ex->x.v >= -1e-12 && ex->x.a <= 1e-12 && ex->x.a >= -1e-12);   /* a stream-driven tick rests by X3's flag (1 only in REST / FAULT-with-snap), not by the numeric test */
     if (ex->abort_latched && at_rest) {             /* discard the epoch only at rest */
+        /* the axes came to rest in this very cycle: the pieces go below, so the position at x.s is worked out now; the module decides whether it is given out (without it the last step of the stop is missing). Not when
+         * the cycle began at rest (nothing is missing, and a join could give another bit pattern), not in a tap (its position comes from the tap) */
+        const tp3_xpiece *q = tp3_exec_piece_at(ex, ex->x.s);
+        ex->last_ok = !rest_start && q && q->p.kind != TP3_PIECE_NONE && q->p.kind != TP3_PIECE_TAP;
+        if (ex->last_ok) tp3_exec_piece_pose(q, ex->x.s, &ex->last, 0);
         mark_done(ex);                               /* the records this last step entered, before the pieces go (tp3_exec_new_epoch clears npc, so the mark_done below sees none); the owner of the queue applies their synced outputs before it forgets them */
         tp3_exec_new_epoch(ex, ring);
     } else if (ex->st != TP3_FAULT) {
