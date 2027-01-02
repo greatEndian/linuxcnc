@@ -1309,6 +1309,7 @@ static int flush_outbox(tp3_ring *out)
         }
         *slot = outbox[i];
         tp3_ring_publish(out);
+        atomic_fetch_add_explicit(&shm->chunk_hb, 1, memory_order_relaxed);   /* the sign of life: a piece is out. A pass that publishes nothing gives none here */
         if (outbox[i].piece.kind != TP3_PIECE_REFUSED) {
             chk_join_end_of(&outbox[i], &p45_prev);     /* the checker keeps this chunk as the predecessor of the next one */
             p45_have = 1;
