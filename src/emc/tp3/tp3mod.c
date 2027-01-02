@@ -2973,7 +2973,7 @@ int tpRunCycle(TP_STRUCT * tp, long period)
             atomic_store_explicit(&segi->rt_drive, rd, memory_order_relaxed);
         }
     }
-    /* SYNCHRONIZED OUTPUTS (M62, M63, M67): a move's outputs switch once, in the servo cycle in which the move begins, as in LinuxCNC's own planner: behind a corner where its rounding ends, inside a curve
+    /* SYNCHRONIZED OUTPUTS (M62, M63, M67): a move's outputs switch once, in the servo cycle in which the move begins, as in LinuxCNC's own planner: behind a corner at the middle of its rounding, inside a curve
      * over short lines at the move's mark, behind an exact stop when the next move starts, at a rigid tap when the tap starts. due = the records below it have begun: those the motion has passed
      * (ex.seg_done_next, copied into iseq_done below); those the step has entered (ex.out_reach: from its end position, also when it ends at rest) that have no start of their own to wait for; the
      * current one if the motion code lets it start; never one whose corner is still ahead */

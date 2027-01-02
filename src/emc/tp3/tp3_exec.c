@@ -731,8 +731,8 @@ static void mark_done(tp3_exec *ex)
         uint64_t last = q->p.iseq + (uint64_t)q->p.nmid;
         if (ex->x.s >= q->s1 && q->p.nmid > 0 && last > ex->seg_done_next) ex->seg_done_next = last;
         if (q->p.seg_end && ex->x.s >= q->s1 && last >= ex->seg_done_next) ex->seg_done_next = last + 1;
-        if (q->corner) {                          /* the outputs of the move behind a corner wait for the end of its rounding */
-            if (ex->x.s >= q->s1) reach = q->p.iseq + 1u;
+        if (q->corner) {                          /* the outputs of the move behind a corner wait for the middle of its rounding, the place nearest to the programmed point */
+            if (ex->x.s >= 0.5 * (q->s0 + q->s1)) reach = q->p.iseq + 1u;
             else if (q->p.iseq < hold) hold = q->p.iseq;
         } else if (q->from_rest ? ex->x.s > q->s0 : ex->x.s >= q->s0) {
             reach = at + 1u;                      /* the move at s has been entered; a tool standing on s0 behind a standstill has entered nothing */

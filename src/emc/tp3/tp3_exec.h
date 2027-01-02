@@ -120,8 +120,8 @@ typedef struct {
     struct { int st, tries, near; uint64_t seq, q; tp3_state x; tp3_gov g; double rev, off, upr, at, from, send, n, dn; } fore;
     double (*pitch_of)(void *ctx, uint64_t iseq);    /* the pitch of intake record iseq, 0 = not a move of a thread; ctx = cert_ctx; NULL = the pitch of the inputs (harness) */
     /* synchronized outputs (M62, M63, M67), counted in intake records. out_due: records below it have begun, the module applies their outputs (only grows within an epoch).
-     * out_hold, out_reach: from the pieces at the end of the last tick: the lowest record whose start is still ahead (its corner's rounding), UINT64_MAX = none;
-     * one past the last record the motion has entered (at a join or mark: on it or behind it; corner: out of its rounding; behind a standstill: a step past it), 0 = none.
+     * out_hold, out_reach: from the pieces at the end of the last tick: the lowest record whose start is still ahead (the middle of its corner's rounding), UINT64_MAX = none;
+     * one past the last record the motion has entered (at a join or mark: on it or behind it; corner: from the middle of its rounding on; behind a standstill: a step past it), 0 = none.
      * It is taken from where the step ended, whatever the speed is there, and before a discard of the epoch */
     uint64_t out_due, out_hold, out_reach;
 } tp3_exec;
